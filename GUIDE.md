@@ -8,7 +8,7 @@ What we did on one phone, an Orange UK HTC 7 Mozart (T8698, board PD67100), in D
 
 - The phone, with a **good battery charged well over half**. Ours is 16 years old; we tested it first. Flashing on a weak battery is a way to kill the phone.
 - A Windows PC. Ours runs Windows 11. The unlock tool is from 2011 and asks for Windows 7, Vista or XP, but ran on Windows 11 for us.
-- For the downgrade (step 2 only): a **powered USB OTG Y cable**, a **USB card reader** and a **small SD card** (ours was 2 GB). See step 2 for why not a big stick.
+- For the downgrade (step 2 only): a **powered USB OTG Y cable**, a **USB card reader** and an **SD card** for it (ours was 2 GB). See step 2 for why not a USB stick.
 - 7-Zip, to unpack the ROM.
 
 ## Step 1: read the bootloader (changes nothing)
@@ -19,6 +19,8 @@ What we did on one phone, an Orange UK HTC 7 Mozart (T8698, board PD67100), in D
 4. Take the battery out to leave.
 
 > **Never hold both volume keys while you power on.** VOLUME UP + VOLUME DOWN + POWER is the hard reset on HTC phones of this family: it erases everything.
+
+![Our bootloader before anything: SPL-4.6.2250.0 MNG, locked, and the bar saying Serial](docs/images/phone-0-spl-4.6-locked.webp)
 
 What ours said, and what it means:
 
@@ -49,10 +51,13 @@ Pick the ROM for **your phone's own operator** (read its code off the phone, or 
 
 The phone's bootloader can read a ROM from a USB drive, if the drive is powered from somewhere else. A powered OTG Y cable does this: two USB sockets joined wire for wire, and a plug that gives them power only. The drive goes in one socket, the phone's own cable in the other, and the power plug in a PC or a charger. The PC only gives power here: the phone talks to the drive.
 
-### The card, not a stick
+### An SD card in a card reader, not a USB stick
 
 - **What failed**: a 30 GB USB stick, FAT32, with the ROM on it and checked byte for byte. The phone said "Enter USB Host Mode", then **"Loading" all night**, and by morning was back in Windows Phone with nothing written. An old guide says a hang there means the phone cannot read the drive, and that most flash drives do not work.
-- **What worked**: a **2 GB SD card**, formatted FAT32, in a plain USB card reader (a Fujifilm one) on the same Y cable.
+- **Too small**: an old 128 MB drive (119 MB usable). The ROM file is 242 MB.
+- **What worked**: an **SD card through a USB card reader** (an adaptor), on the same Y cable. Ours was a **2 GB** SD card, formatted FAT32, in a plain Fujifilm reader. An SD card through a reader was fine where the big USB stick was not. We tried only that 2 GB card this way, so we cannot say whether a bigger SD card works too.
+
+![The 128 MB drive: too small for the 242 MB ROM](docs/images/drive-too-small-119mb.png)
 
 ### Doing it
 
@@ -80,6 +85,10 @@ powershell -NoProfile -ExecutionPolicy Bypass -File Setup-Handset-Driver.ps1
 ```
 
 `-CheckOnly` looks and installs nothing. After the install the device shows **HTC USB Sync** (class WCEUSBS) with no problem, and **the bar on the phone says USB**.
+
+The same script, run with the phone on and working normally, put on the two Windows Phone drivers (its USB serial number is covered here). These are not needed for flashing:
+
+![The script installing the two Windows Phone drivers](docs/images/driver-1-windows-phone-drivers.png)
 
 ![The bootloader screen saying Serial, before the driver](docs/images/phone-3-spl-1.30-serial.webp)
 
@@ -153,6 +162,8 @@ node sandbox/sound-test.mjs                sound and the light, 58 checks, about
 
 The sandbox is QEMU's generic ARM board (a Cortex-A7), not the Mozart. It proves the OS, not the phone's drivers or speed. In the pretend WiFi, the network "Starnet Test" has the password `starnet123`.
 
+![Starnet OS in the sandbox, its widget home with no WiFi yet](docs/images/sandbox-2-widget-home.png)
+
 ### The Mozart's WiFi firmware, from your own ROM
 
 The kernel carries the WiFi chip's firmware and settings from the phone's own ROM. They are Broadcom's and HTC's, so they are not in this repo. Take them from the same ROM you used in step 2:
@@ -175,7 +186,12 @@ node kernel/kbuild.mjs moz        boots it with stand-ins for the Mozart's charg
 node kernel/kbuild.mjs tilt       boots it with a stand-in tilt sensor: 16 checks
 ```
 
-What comes back is in `C:\StarnetOS-tools\kbuild\out`: `starnet-mozart.bin` (for the phone), `starnet-hd2.bin` (for the emulator), the device trees, the config, `System.map` and the build's log. The build machine runs at below normal priority and in 2 GB, so the PC stays usable.
+What comes back is in `C:\StarnetOS-tools\kbuild\out`: `starnet-mozart.bin` (for the phone), `starnet-hd2.bin` (for the emulator), the device trees, the config, `System.map` and the build's log, and the emulator's screen as pictures. The build machine runs at below normal priority and in 2 GB, so the PC stays usable.
+
+The `moz` job's own pictures: Starnet OS in qemu-hd2 with the Mozart's charger and battery stand-ins, charging, then full. The three small lines at the foot are what the charger, the battery and the radio side answered (`starnet.report=1`):
+
+![Charging 74%, in the emulator](docs/images/emu-1-mozart-charging.png)
+![Battery full, in the emulator](docs/images/emu-2-mozart-full.png)
 
 Before building the kernel, set the station's address in `kernel/src/arch/arm/boot/dts/qcom/qcom-qsd8250-htc-mozart.dts` (`starnet.station=`), or leave it: Starnet OS runs without a station and says it is not linked.
 

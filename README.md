@@ -11,6 +11,12 @@ This repo has everything we made along the way: the unlock as we did it, our own
 
 Written by Vereonix, with Claude (Anthropic's AI) doing most of the reading, coding and testing. If you are an AI helping with this, start at [AGENTS.md](AGENTS.md).
 
+| The phone, unlocked (4 Dec) | Our kernel in the emulator, charging | Starnet OS's home, in its sandbox |
+|---|---|---|
+| ![HSPL 1.32 on the Mozart's bootloader screen](docs/images/phone-5-hspl-1.32.webp) | ![Starnet OS on our kernel in qemu-hd2, charging](docs/images/emu-1-mozart-charging.png) | ![Starnet OS's widget home, made-up figures](docs/images/sandbox-3-home.png) |
+
+The last two are emulators, not the phone. The figures on the home are made up by the stand-in station.
+
 ## What was done
 
 | Step | State | Where |
@@ -32,7 +38,7 @@ Written by Vereonix, with Claude (Anthropic's AI) doing most of the reading, cod
 
 ## Things we learnt the hard way
 
-- **A big USB stick does not work for the downgrade.** A 30 GB stick on the Y cable sat on "Loading" all night and wrote nothing. A **2 GB SD card** in a USB card reader worked first time.
+- **A big USB stick did not work for the downgrade.** A 30 GB stick on the Y cable sat on "Loading" all night and wrote nothing. An **SD card through a USB card reader** (ours was 2 GB) was fine, first time.
 - **No goldcard was needed** on our Orange UK phone: its locked 4.6 bootloader took Orange's own older signed ROM (1.30) from the card.
 - **The bootloader screen said "Serial", not "USB"**, and the unlock tool could not reach it, until Windows Update's **HTC USB Sync** driver went on. Windows Settings does not list it: you have to ask Windows Update for it directly (`tools/windows/Setup-Handset-Driver.ps1`).
 - **RSPL can halt on a black screen.** Pull the battery and run it again. The tool itself warns of this.

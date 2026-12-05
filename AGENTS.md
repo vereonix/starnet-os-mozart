@@ -209,7 +209,7 @@ What cost us time, so it need not cost you.
 
 ### Unlocking
 
-1. **A 30 GB USB stick hung on "Loading"** all night and wrote nothing. A 2 GB SD card in a USB card reader worked. Use a small card.
+1. **A 30 GB USB stick hung on "Loading"** all night and wrote nothing. An SD card through a USB card reader (ours 2 GB) was fine. A 128 MB drive was too small for the 242 MB ROM. Whether a bigger SD card works through the reader too is untested.
 2. **The card reader's light stayed dark** on "Enter USB Host Mode.." for a while before the flash began. Wait.
 3. **No goldcard was needed** to put Orange's older signed ROM on an Orange phone with SPL 4.6.
 4. **The bootloader said "Serial"** and the unlock tool could not reach it, until the "HTC USB Sync" driver went on (USB 0BB4:00CE). Windows Settings does not offer it; Windows Update does, when asked directly.
