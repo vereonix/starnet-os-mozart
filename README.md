@@ -13,7 +13,7 @@ It also documents the bootloader unlock (SPL downgrade, RSPL, HSPL) step by step
 > **Status (December 2026)**
 > - **Bootloader unlock**: complete and verified on a T8698. See [GUIDE.md](GUIDE.md).
 > - **Kernel and Starnet OS**: boot in the qemu-hd2 emulator by the same route the Mozart's bootloader uses, with display, keys, light, battery, charging and WiFi working.
-> - **Not yet run on Mozart hardware.** The first hardware boot is the next milestone. Throughout this repository, every result states whether it was seen on the phone or only in an emulator.
+> - **First start on Mozart hardware (5 December 2026)**: the phone's bootloader took the image, and the kernel and Starnet OS started, with the screen and the battery reading working. Charging, WiFi and USB did not: the Mozart's radio side refuses every clock the kernel asks for, so the next step is setting the clocks directly. Throughout this repository, every result states whether it was seen on the phone or only in an emulator.
 
 Built by Vereonix with Claude (Anthropic's AI model), which did most of the research, code and testing. AI agents picking this project up should start at [AGENTS.md](AGENTS.md).
 
@@ -33,11 +33,12 @@ The second and third images are from emulators. The home screen shows sample dat
 | HSPL 1.32, the permanent unlock | Verified on hardware; survives a restart | [GUIDE.md](GUIDE.md), step 5 |
 | Linux 7.1.6 kernel for the Mozart | Boots in qemu-hd2 | `kernel/` |
 | Loader (Windows CE header, started by HTC's SPL) | Works in qemu-hd2 | `kernel/shim.S` |
-| Flashable NBH (OS partition only) | Builds and verifies; not yet flashed | `kernel/nbh.mjs` |
+| Flashable NBH (OS partition only) | **Flashed under HSPL and started on a Mozart** | `kernel/nbh.mjs` |
+| Kernel and Starnet OS on the Mozart | **Started on hardware**: screen and battery reading work; charging, WiFi and USB wait for the clocks | [AGENTS.md](AGENTS.md), "The first start on the phone" |
 | Windows Phone ROM reader (NBH, IMGFS, XPRESS) | Reads all 4,669 files of the Orange UK 1.30 ROM | `kernel/nbh.mjs`, `kernel/imgfs.mjs` |
 | WiFi, BCM4329 with the phone's own 2010 firmware | Works in qemu-hd2 | `kernel/patches/` |
 | WiFi power and interrupt pins (GPIO 127, 37) | From the ROM; works in qemu-hd2 against stand-ins | `kernel/src/` |
-| Charger (TI TPS65200) and battery (HTC DEX link) | From the ROM and datasheet; works in qemu-hd2 against stand-ins | `kernel/src/drivers/starnet/` |
+| Charger (TI TPS65200) and battery (HTC DEX link) | From the ROM and datasheet; works in qemu-hd2 against stand-ins. On hardware: **the battery reads**; the charger waits for the I2C clock | `kernel/src/drivers/starnet/` |
 | Tilt sensor (behind HTC's MicroP chip) | From the ROM; works in qemu-hd2 against a stand-in | `kernel/src/drivers/starnet/` |
 | Boot diagnostics: screen marks before any console, radio-side timeout, lock screen report | Works in qemu-hd2 | `kernel/shim.S`, `kernel/patches/` |
 | Starnet OS | Works in its QEMU sandbox | `os/`, `sandbox/` |

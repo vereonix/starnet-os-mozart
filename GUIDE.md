@@ -1,6 +1,6 @@
 # Guide: unlocking the HTC 7 Mozart, then building the kernel and Starnet OS
 
-This guide follows the order of work on one test phone: an Orange UK HTC 7 Mozart (T8698, board PD67100), unlocked in December 2026. Steps 1 to 5 were carried out on that phone and worked. Step 6 runs on a PC. **Step 7, flashing Starnet OS to the phone, has not been carried out yet**: it describes the planned procedure and is marked as such.
+This guide follows the order of work on one test phone: an Orange UK HTC 7 Mozart (T8698, board PD67100), unlocked in December 2026. Steps 1 to 5 were carried out on that phone and worked. Step 6 runs on a PC. **Step 7, flashing Starnet OS to the phone, was carried out on 5 December 2026 by its first method**: the bootloader took the file and Starnet OS started; what worked and what did not is in [AGENTS.md](AGENTS.md), "The first start on the phone".
 
 > **This can brick your phone.** A flash interrupted by power loss, or RSPL or HSPL run on the wrong bootloader, can leave it unusable. Three separate sources warn that RSPL or HSPL on a 4.x or 5.x bootloader bricks the phone. Read each step in full before starting it. Results from one phone are not a guarantee for another.
 
@@ -196,11 +196,14 @@ Screenshots from the `moz` test: Starnet OS in qemu-hd2 with the Mozart charger 
 
 Before building, set your server's address in `kernel/src/arch/arm/boot/dts/qcom/qcom-qsd8250-htc-mozart.dts` (`starnet.station=`), or leave it: Starnet OS runs without a server and shows that it is not connected.
 
-## Step 7: flash Starnet OS to the phone (planned, NOT yet carried out)
+## Step 7: flash Starnet OS to the phone (carried out once, 5 December 2026)
 
-> **This step has not been carried out on any phone.** It describes the intended procedure. What only real hardware can confirm is listed in [AGENTS.md](AGENTS.md), "What only the phone can prove".
+> **Done once, by the first method below.** HSPL took the unsigned file from the card and Starnet OS started. Charging, WiFi and USB do not work yet: the Mozart's radio side refuses the kernel's clocks. See [AGENTS.md](AGENTS.md), "The first start on the phone".
 
-**WiFi without a touch screen.** There is no touch driver yet, so a WiFi password cannot be typed on the phone. A network can be built into the image instead: `node kernel/wifi-block.mjs make` reads the network name and password as two lines of input and writes a 512-byte block to `C:\StarnetOS-tools\kbuild\secret\wifi.blk`, holding the name and the WPA2 key derived from the password (never the password itself). The next `kbuild.mjs kernel` includes it in the image. The phone's WiFi is 2.4 GHz only and joins WPA2 (AES) or open networks. **That key lets anyone join the network: never share a kernel or NBH built with it.**
+![MOZAIMG.nbh OK, OS OK, UPDATE SUCCESS](docs/images/phone-6-starnet-os-flashed.webp)
+![The first start: Starnet OS's lock screen on the Mozart](docs/images/phone-7-starnet-os-first-start.webp)
+
+**WiFi without a touch screen.** There is no touch driver yet, so a WiFi password cannot be typed on the phone. A network can be built into the image instead: `node kernel/wifi-block.mjs make` reads the network name and password as two lines of input and writes a 512-byte block to `C:\StarnetOS-tools\kbuild\secret\wifi.blk`, holding the name and the WPA2 key derived from the password (never the password itself). The next `kbuild.mjs kernel` includes it in the image. The phone's WiFi is 2.4 GHz only and joins WPA2 (AES) or open networks: a router in WPA2+WPA3 mixed mode may not let it in, so give it a WPA2-only network (many routers have a compatibility switch for older devices). **That key lets anyone join the network: never share a kernel or NBH built with it.**
 
 **The flashable file.** `kernel/nbh.mjs pack` takes the stock ROM, keeps its partition table and every partition before the kernel (the boot and update loaders), places `starnet-mozart.bin` where Windows' kernel (NK) was, leaves the Windows file system and user store erased, and packs it as an unsigned NBH containing only the OS section: no radio, no bootloader. HSPL does not check signatures.
 
@@ -210,7 +213,7 @@ node kernel/nbh.mjs pack RUU_signed.nbh starnet-mozart.bin starnet-mozart.nbh
 
 It reads the new file back and verifies every block. The current image is 19,477,232 bytes and uses 19 of NK's 27 blocks.
 
-**Flashing, first method.** As in step 2: the file named `MOZAIMG.nbh` on the 2 GB card, the reader on the Y cable, VOLUME DOWN + CAMERA + POWER. The hardware path is proven by the downgrade; whether HSPL accepts an unsigned file this way is not. The bootloader checks each section before writing, so a rejected file should leave Windows intact (inferred, not tested). **Second method**: over USB from the PC, with `ROMUpdateUtility.exe` from the stock ROM's folder, or the Mozart Advanced RUU.
+**Flashing, first method.** As in step 2: the file named `MOZAIMG.nbh` on the 2 GB card, the reader on the Y cable, VOLUME DOWN + CAMERA + POWER. The hardware path is proven by the downgrade, and **HSPL accepted the unsigned file this way** on 5 December 2026 ("MOZAIMG.nbh - OK", "OS - OK", "UPDATE SUCCESS"). The bootloader checks each section before writing, so a rejected file should leave Windows intact (inferred, not tested). **Second method**: over USB from the PC, with `ROMUpdateUtility.exe` from the stock ROM's folder, or the Mozart Advanced RUU.
 
 **Restoring Windows.** The file never touches the bootloader, so VOLUME DOWN + POWER always reaches it. Flash the stock ROM again from the card as in step 2. If HSPL rejects a stock file (one old guide reports a hardware ID mismatch), first restore HTC's bootloader with the DFT tool's `1.32 - OSPL`, then flash the stock ROM. HSPL can be installed again afterwards.
 

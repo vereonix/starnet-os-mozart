@@ -4,7 +4,7 @@ Everything known about running Linux on the HTC 7 Mozart, laid out so another ag
 
 ## Ground rules
 
-- **None of this project's code has run on a real Mozart yet** (December 2026). The test phone is unlocked (HSPL 1.32), and that is the only change made to it. The kernel and drivers are proven, at most, in an emulator of the HD2, the Mozart's sister phone.
+- **The kernel and Starnet OS have started on a real Mozart once** (5 December 2026): the loader, the kernel and Starnet OS ran, the screen and the battery reading worked, and charging, WiFi, USB and the internal card did not, because the Mozart's radio side refuses every clock the kernel asks it for ("The first start on the phone", below). Everything else is proven, at most, in an emulator of the HD2, the Mozart's sister phone.
 - **Never write "works on the Mozart"** unless it was seen on a Mozart. Say "works in qemu-hd2" or "read from the ROM".
 - **Never commit ROM files or anything cut from them**: HTC's NBH files, `rtecdc1.bin`, `nvram.txt`, HTC's DLLs, disassembly of them. Short findings (a pin, a register, an address, a constant) are fine.
 - **Never commit a built kernel or NBH.** The build can lay a WiFi network's key into the image (`kernel/wifi-block.mjs`).
@@ -255,6 +255,17 @@ Problems already found and solved, so they need not be solved again.
 35. **Two kernel LED timers fell into step** when asked to flash two lamps in turn. Starnet OS does the taking turns itself.
 36. **Alpine's `linux-lts` leaves the screen unlit**, so a test could pass with nothing shown. The tests fail unless the screen is lit.
 
+### The first start on the phone
+
+37. **The Mozart's radio side refuses every clock.** The Leo kernel asks it for each clock and regulator by proc_comm; on the Mozart every request gets an answer, and every answer is no (`qsd8250-pcom-clk a8600000.clk: Failed to enable`). The HD2's radio side says yes, so **the emulator could never show this**. Everything that needs a clock stops with error -5: USB, the I2C bus (the charger chip, the MicroP), both SD controllers (WiFi, the internal card). Windows on the Mozart sets its clocks itself, which the ROM showed the day before (24, above).
+38. **Plan the first start to say what failed.** The time limit on proc_comm (24) turned what would have been a dark screen into a phone that started; the report lines on the lock screen and the console text then told the whole story in one photo and one video.
+39. **Film the screen as it starts.** The kernel's console stays up about 2 seconds before Starnet OS draws over it. Frames from a phone video, enlarged, are readable (`docs/images/phone-8-console-clocks-refused.png`, `phone-9-console-clocks-off.png`).
+40. **Count refusals apart from answers.** `RADIO ANSWERED 61` counted every reply, and every reply was a refusal. It looked healthy. Report yes and no separately.
+41. **One status for several causes hides the cause.** `no station` on the lock screen could mean no WiFi radio, no join, or no server. It was the first. Say which.
+42. **USB is no way out for the log when clocks are the problem**: it needs them too. The screen is the only channel; ramoops keeps the log for after a restart.
+43. **A 2010 WiFi chip and a modern router**: WPA2+WPA3 mixed mode may not admit a WPA2-only chip. Give it a WPA2-only network (many routers have a compatibility switch) rather than weakening the main one.
+44. **HSPL took the unsigned image from the SD card** by the same Y cable and key press as the official downgrade ("MOZAIMG.nbh - OK", "OS - OK", "UPDATE SUCCESS"). The bootloader is untouched, so the stock ROM goes back on the same way.
+
 ## Starnet OS in brief
 
 One static ARM program (C, musl, Zig's compiler), about 126 KB, that is `/init` and the whole system. Fixed buffers, a 480 x 800 RGB565 screen (24-bit drawn too, in case the bootloader leaves one), one extra thread for the station, one for WiFi, one for sound, one for the tilt sensor.
@@ -322,13 +333,13 @@ The kernel build machine is Alpine Linux 3.24 for x86 in QEMU with the Windows h
 | Thing | Sandbox (QEMU virt) | qemu-hd2 | Mozart |
 |---|---|---|---|
 | Unlock: downgrade, RSPL, HSPL | | | **Seen** |
-| The loader starting Linux, both as the SPL's raw hand-off and flashed in a NAND image | | Yes | No |
-| Screen found from the display engine and drawn on | | Yes (480x800, 16-bit) | No |
+| The loader starting Linux, both as the SPL's raw hand-off and flashed in a NAND image | | Yes | **Seen** (flashed from the SD card under HSPL) |
+| Screen found from the display engine and drawn on | | Yes (480x800, 16-bit) | **Seen** (480x800, 16-bit, at 0x2E744000) |
 | Keys | Yes | Yes (the HD2's matrix) | No |
 | The light | Yes (pretend lamps) | Yes (steady green, amber, off; not blinking) | No |
 | The motor | Yes (a stand-in) | Yes (found) | No |
-| Battery and charging | Yes (pretend files) | Yes: the HD2's gauge; and the Mozart's charger and DEX battery against stand-ins | No |
-| WiFi, joining and reaching a station | Yes (WPA2 against real hostapd) | Yes (open network; the Mozart's own firmware; the Mozart's pins against stand-ins) | No |
+| Battery and charging | Yes (pretend files) | Yes: the HD2's gauge; and the Mozart's charger and DEX battery against stand-ins | Battery reading **Seen** (DEX). Charging **No**: no I2C clock |
+| WiFi, joining and reaching a station | Yes (WPA2 against real hostapd) | Yes (open network; the Mozart's own firmware; the Mozart's pins against stand-ins) | **No**: its SD controller has no clock |
 | Tilt sensor and auto-rotate | Yes (a stand-in) | Yes (a stand-in behind the MicroP) | No |
 | Touch | Yes (QEMU's tablet) | No driver | No driver |
 | Sound | Yes (the PC's speakers, or files in the tests) | No driver | No driver |
@@ -336,9 +347,27 @@ The kernel build machine is Alpine Linux 3.24 for x86 in QEMU with the Windows h
 
 The stand-ins in qemu-hd2 were made from the same reading of the ROM and the datasheet as the drivers. A pass shows the drivers do what was intended, not that the phone behaves the same.
 
+## The first start on the phone (5 December 2026)
+
+The NBH, with a WPA2-only network built in, copied to the 2 GB card as `MOZAIMG.nbh` and flashed under HSPL with VOLUME DOWN + CAMERA + POWER: "MOZAIMG.nbh - OK", "OS - OK", "UPDATE SUCCESS". Battery out and in, POWER: Starnet OS's lock screen.
+
+| Question | What the phone showed |
+|---|---|
+| Does it start? | **Yes.** The loader, the kernel and Starnet OS, on the screen the bootloader left lit |
+| Does it charge? | **No.** `NO CHARGER FOUND`; the current stayed negative on a wall charger. The I2C bus never started (no clock) |
+| Does the battery read? | **Yes**, over DEX: `BATTERY 4005 MV, -216 MA, 30 C`, 98%; at another start `3952 mV, -306 mA, 24.0 C, 93%` |
+| Does WiFi come up? | **No.** `no station`; its SD controller never started (no clock) |
+| USB | **Nothing** appeared on the PC: USB has no clock either |
+
+The cause, read from the console in a video of the start: **the radio side refuses every clock** (37, above). The radio side does answer, which is why the timeout never fired: `proc_comm: the radio side answered all 28 commands`, each with no. The next step is a clock driver that sets the QSD8250's clocks directly (registers at 0xA8600000) and pins straight in the pin setup registers (0xA8E00000, 0xA8F00000), as Windows does, the values read from Windows' own clock code in the ROM. First the I2C clock (the charger), the two SD controllers' (WiFi, the card) and USB's three.
+
+| The flash | The first start | The console: clocks refused | The console: the last screen |
+|---|---|---|---|
+| ![MOZAIMG.nbh OK, OS OK, UPDATE SUCCESS](docs/images/phone-6-starnet-os-flashed.webp) | ![Starnet OS lock screen on the Mozart: BATTERY 98%, NO CHARGER FOUND, RADIO ANSWERED 61](docs/images/phone-7-starnet-os-first-start.webp) | ![Failed to enable, then error -5 for USB, I2C and both SD controllers](docs/images/phone-8-console-clocks-refused.png) | ![Failed to disable clock ID for all fourteen clocks, then Run /init](docs/images/phone-9-console-clocks-off.png) |
+
 ## What only the phone can prove
 
-The first test start (planned, with a full battery and Windows put back after), in order:
+What the first start was planned to answer, in order (answered above for 1 to 4):
 
 1. **Does it start at all?** The Mozart's SPL accepting the image; its radio side answering proc_comm for the clocks. A dark screen points here first.
 2. **Does it charge?** `charger chip TPS65200` in the log, then `charger: charging (limit 500 mA ...)` within 30 s of a cable going in, and the battery not falling.
@@ -370,7 +399,7 @@ With `starnet.report=1` (on the Mozart's kernel line) the lock screen's foot car
 
 In rough order. Each is a port of something that worked under Linux on a sister phone (HD2, Nexus One, Desire), not an invention.
 
-1. **The first start on the phone** (above). Ready for it, in the emulator: a time limit on proc_comm, marks on the screen so a dark start still says how far it got, and a WiFi network built into the image so the phone joins with no touch to type a password (`kernel/wifi-block.mjs`).
+1. **The clocks, set by the kernel itself** (above, "The first start on the phone"): the Mozart's radio side refuses them. Read Windows' clock code in the ROM for the registers at 0xA8600000; first I2C, the two SD controllers and USB. Then a second start: charging, WiFi, USB and the card should come up. Also: report the radio side's yes and no separately, and name which of radio, join or server is missing.
 2. **Touch**: the touch chip's interrupt and reset pins, from the ROM's `8K_touchpdd_res.dll`; then Linux's `atmel_mxt_ts` or `cyttsp`.
 3. **A first-start page in Starnet OS** listing the chips on each I2C bus and which pin changes as each key is pressed, so the phone itself tells the rest.
 4. **The hidden card**: wipe Windows Phone's lock with the SD standard's forced erase (CMD42), so settings and updates have somewhere to live.
