@@ -184,6 +184,7 @@ node kernel/kbuild.mjs kernel     about 7 minutes from clean, 30 s after a small
 node kernel/kbuild.mjs hd2        builds qemu-hd2 once, then boots our kernel in it two ways
 node kernel/kbuild.mjs moz        boots it with stand-ins for the Mozart's charger, battery and WiFi pins: 29 checks
 node kernel/kbuild.mjs tilt       boots it with a stand-in tilt sensor: 16 checks
+node kernel/kbuild.mjs dark       the marks on a dark screen, a radio side that does not answer, a built-in network: 17 checks
 ```
 
 What comes back is in `C:\StarnetOS-tools\kbuild\out`: `starnet-mozart.bin` (for the phone), `starnet-hd2.bin` (for the emulator), the device trees, the config, `System.map` and the build's log, and the emulator's screen as pictures. The build machine runs at below normal priority and in 2 GB, so the PC stays usable.
@@ -199,6 +200,8 @@ Before building the kernel, set the station's address in `kernel/src/arch/arm/bo
 
 > **Nobody has done this step yet.** It is how we mean to do it. What only the phone can show is listed in [AGENTS.md](AGENTS.md), "What only the phone can prove".
 
+**WiFi with no touch screen.** There is no touch driver yet, so nobody can type a WiFi password on the phone. A network can be built into the image instead: `node kernel/wifi-block.mjs make` takes the network's name and password on two lines of its input and writes a 512-byte block to `C:\StarnetOS-tools\kbuild\secret\wifi.blk`, holding the name and the key WPA2 makes from the password (never the password itself). The next `kbuild.mjs kernel` lays it into the image. The phone's WiFi is 2.4 GHz only and joins WPA2 (AES) or open networks. **That key lets anyone join your network: never share a kernel or NBH built with it.**
+
 **The file.** `kernel/nbh.mjs pack` takes the stock ROM, keeps its partition table and every partition before the kernel (the boot and update loaders), puts `starnet-mozart.bin` where Windows' kernel (NK) was, leaves the Windows file system and user store erased, and packs it as an unsigned NBH with only the OS part: no radio, no bootloader. HSPL does not check the signatures.
 
 ```
@@ -210,6 +213,8 @@ It reads the new file back and checks every block. Ours is 19,477,232 bytes; the
 **The way on, first try.** The same as step 2: the file named `MOZAIMG.nbh` on the 2 GB card, the reader on the Y cable, VOLUME DOWN + CAMERA + POWER. The hardware path is proved by the downgrade; whether HSPL takes an unsigned file this way is not. The bootloader checks each part before it writes, so a refusal should leave Windows as it was (our inference). **Second try**: from the PC over USB, with `ROMUpdateUtility.exe` from the stock ROM's folder, or the Mozart Advanced RUU.
 
 **The way back to Windows.** Our file never touches the bootloader, so VOLUME DOWN + POWER always reaches it. Flash the stock ROM again from the card as in step 2. If HSPL refuses a stock file (one old guide says a stock flash over HSPL can stop on a hardware ID mismatch), first put HTC's bootloader back with the DFT tool's `1.32 - OSPL`, then the stock ROM. HSPL can go on again afterwards.
+
+**If the screen stays dark**, count the white strips across its top: our loader and kernel paint one at each stage before there is any text. What each count means is in [AGENTS.md](AGENTS.md), "If the screen stays dark". If it starts, the foot of the lock screen says what the charger, the battery and the radio side answered: photograph it.
 
 **Never flash a package with a bootloader inside it over HSPL** (`SPL_signed.nbh`, for example): old guides say it loses HSPL or worse.
 

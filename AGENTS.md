@@ -198,7 +198,7 @@ Worked out from the Orange UK 1.30 ROM; `kernel/nbh.mjs` reads and writes it. **
 | `patches/pinctrl-qsd8250-bank6.patch` | Bank 6's interrupt status at 0x104, not 0x103 |
 | `patches/pinctrl-qsd8250-level.patch` | Level interrupts, and the polarity flip kept to both-edge interrupts |
 | `patches/brcmfmac-2010-firmware.patch` | brcmfmac taught the 2010 firmware's dialect |
-| `patches/msm-proc_comm-timeout.patch` | A 2 s limit on each wait for the radio side (being added on 4 and 5 Dec, see "Open work") |
+| `patches/msm-proc_comm-timeout.patch` | A 2 s limit on each wait for the radio side: the unanswered command said loudly, the kernel carrying on, its state in `/sys/module/msm_proc_comm/parameters/` (silent, answered, unanswered, first_unanswered) |
 | `patches/qemu-hd2-bcm4329.patch` | qemu-hd2's BCM4329 model made to answer brcmfmac as the real chip would |
 | `moz/qemu-hd2-mozart.patch` | Test stand-ins in qemu-hd2: the WiFi on pins 127 and 37, a TPS65200, a radio side answering DEX 0x8A (`-M htcleo,mozart=on`) |
 | `tilt/qemu-hd2-gsensor.patch` | A BMA150 behind qemu-hd2's MicroP |
@@ -235,7 +235,7 @@ What cost us time, so it need not cost you.
 21. **The TPS65200 takes CONFIG_D only as its first write.** Send it first.
 22. **Never write CH_EN = 01**: that is boost mode, 5 V out on the cable.
 23. **Our charger's first look once ran before the battery driver existed**, and filled to 4.06 V (no temperature known) for 30 s without saying so. Fixed: the first look waits a second, and every change of target is logged.
-24. **Nothing in the Mozart's Windows speaks proc_comm**, the way the Leo kernel asks the radio side for every clock and regulator, and the Leo kernel waits for ever for an answer. If the Mozart's radio side does not answer, the kernel stops at its first clock, before the screen has a console. A time limit is being added (`patches/msm-proc_comm-timeout.patch`).
+24. **Nothing in the Mozart's Windows speaks proc_comm**, the way the Leo kernel asks the radio side for every clock and regulator, and the Leo kernel waits for ever for an answer. If the Mozart's radio side does not answer, the kernel stopped at its first clock, before the screen had a console. Now each wait ends after 2 s and the kernel carries on (`patches/msm-proc_comm-timeout.patch`); Starnet OS then says THE RADIO SIDE IS SILENT on its lock screen. Proved against a silent stand-in in qemu-hd2 only.
 25. **Windows keeps 6 MB at 0x27A00000 out of its RAM.** Our Mozart tree reserves it too, and moved ramoops below 0x2E800000.
 26. **The HD2's light command (0x51) is not in the Mozart's MicroP table.** The light may need another.
 27. **The DS2746 driver once rounded a full battery to 99 %.** Fixed by rounding the count and the percentage.
@@ -350,11 +350,27 @@ Also: the tilt sensor's chip id line (`tilt sensor behind the MicroP, chip id 0x
 
 The screen shows the kernel log while it boots, so a photo of it tells what came up. `/dev/i2c-*`, `/dev/gpiochip*` and `/sys/kernel/debug/gpio` are built in, to list every chip and pin on the first start.
 
+### If the screen stays dark
+
+Four marks are painted on the screen the bootloader leaves lit: white strips across the top, 12 rows high, one under the other. They need no clock and no console. Marks 0 and 1 are painted by the loader (`shim.S`: caches off; the kernel copied), marks 2 and 3 by the kernel (`qsd8250-bootfb.c`: very early; then just before the screen goes to simplefb). Each reads where the picture is from the display engine (0xAA290004 to 0xAA29000C) and paints nothing if that looks wrong.
+
+| On the screen | Means |
+|---|---|
+| No strip | The bootloader never started our file, or its screen is not where the display engine says |
+| One strip | Our loader started and died copying the kernel |
+| Two strips | The kernel started and died before it was properly up: memory map or device tree |
+| Three strips, no text | The kernel hung before a console: something asked of the hardware never returned |
+| Text, then Starnet OS | It started: read the lock screen |
+
+With `starnet.report=1` (on the Mozart's kernel line) the lock screen's foot carries three lines for a photo: the charger (`CHARGER CHARGING, 500 MA` or `NO CHARGER FOUND`), the battery (`BATTERY 3950 MV, 499 MA, 25 C` or `BATTERY: NO READING`) and the radio side (`RADIO ANSWERED 582`, or `RADIO ANSWERED 0, SILENT AT 0X14`). A silent radio side is also a red block: THE RADIO SIDE IS SILENT, NO WIFI, NO CHARGING.
+
+`kernel/kbuild.mjs dark` tests all of it in qemu-hd2: 17 checks, with a radio side that never says it is ready, one that says ready and answers nothing, and one that answers. Whether the Mozart's bootloader leaves a screen the marks can be painted on is not known.
+
 ## Open work
 
 In rough order. Each is a port of something that worked under Linux on a sister phone (HD2, Nexus One, Desire), not an invention.
 
-1. **The first start on the phone** (above). Being prepared: a time limit on proc_comm, and marks on the screen so a dark start still says how far it got.
+1. **The first start on the phone** (above). Ready for it, in the emulator: a time limit on proc_comm, marks on the screen so a dark start still says how far it got, and a WiFi network built into the image so the phone joins with no touch to type a password (`kernel/wifi-block.mjs`).
 2. **Touch**: the touch chip's interrupt and reset pins, from the ROM's `8K_touchpdd_res.dll`; then Linux's `atmel_mxt_ts` or `cyttsp`.
 3. **A first-start page in Starnet OS** listing the chips on each I2C bus and which pin changes as each key is pressed, so the phone itself tells the rest.
 4. **The hidden card**: wipe Windows Phone's lock with the SD standard's forced erase (CMD42), so settings and updates have somewhere to live.

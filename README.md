@@ -33,6 +33,7 @@ The last two are emulators, not the phone. The figures on the home are made up b
 | The WiFi chip's two pins, read from the ROM (power 127, interrupt 37) | Built in; works in the emulator with stand-ins | `kernel/src/` |
 | Charging (a TI TPS65200 chip) and the battery (over HTC's DEX link) | Drivers written from the ROM; work against stand-ins | `kernel/src/drivers/starnet/` |
 | The tilt sensor behind the MicroP chip | Driver written from the ROM; works against a stand-in | `kernel/src/drivers/starnet/` |
+| A dark screen that still tells: marks painted before there is any text, a time limit on the radio side, a report on the lock screen | Works in the emulator, against a silent stand-in | `kernel/shim.S`, `kernel/patches/` |
 | Starnet OS: screen, keys, WiFi, sound, the light, auto-rotate | Works in its own sandbox emulator | `os/`, `sandbox/` |
 | Touch, sound, the SIM on the Mozart | **Not started**: no driver yet | [AGENTS.md](AGENTS.md), "Open work" |
 
