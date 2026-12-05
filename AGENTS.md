@@ -1,10 +1,10 @@
-# AGENTS.md: for AIs (and people) picking this up
+# AGENTS.md: technical reference for AI agents and contributors
 
-Everything we know about running Linux on the HTC 7 Mozart, laid out so another agent can carry on without our notes. Every fact says where it came from and how sure it is. If you change something here, keep that up.
+Everything known about running Linux on the HTC 7 Mozart, laid out so another agent or contributor can continue the work. Every fact states its source and how certain it is. Keep it that way when you change anything here.
 
-## Read this first
+## Ground rules
 
-- **Nothing of ours has run on the real phone yet** (5 Dec 2026). The phone is unlocked (HSPL 1.32), and that is all that has been done to it. Everything about our kernel and drivers is proved in an emulator of the HD2, the Mozart's sister phone, at most.
+- **None of this project's code has run on a real Mozart yet** (December 2026). The test phone is unlocked (HSPL 1.32), and that is the only change made to it. The kernel and drivers are proven, at most, in an emulator of the HD2, the Mozart's sister phone.
 - **Never write "works on the Mozart"** unless it was seen on a Mozart. Say "works in qemu-hd2" or "read from the ROM".
 - **Never commit ROM files or anything cut from them**: HTC's NBH files, `rtecdc1.bin`, `nvram.txt`, HTC's DLLs, disassembly of them. Short findings (a pin, a register, an address, a constant) are fine.
 - **Never commit a built kernel or NBH.** The build can lay a WiFi network's key into the image (`kernel/wifi-block.mjs`).
@@ -14,7 +14,7 @@ Everything we know about running Linux on the HTC 7 Mozart, laid out so another 
 
 | Word | Means |
 |---|---|
-| **Seen** | Seen on our Mozart |
+| **Seen** | Observed on the test phone (an Orange UK T8698) |
 | **ROM** | Read from the Mozart's own Windows Phone ROM (Orange UK 1.30.061.01): its drivers' code, its registry or its data files |
 | **ROM, two** | Two places agree: two ROM modules, or the ROM and a datasheet |
 | **Datasheet** | A chip maker's datasheet says so |
@@ -25,7 +25,7 @@ Everything we know about running Linux on the HTC 7 Mozart, laid out so another 
 
 ## The phone
 
-HTC 7 Mozart, model T8698 (also T8697, T8699, "HD3"); ids `MOZA1000` and `PD67****`; ours shows board `PD67100`. Released 2010 with Windows Phone 7.
+HTC 7 Mozart, model T8698 (also T8697, T8699, "HD3"); ids `MOZA1000` and `PD67****`; the test phone shows board `PD67100`. Released 2010 with Windows Phone 7.
 
 | Part | What | How sure |
 |---|---|---|
@@ -35,7 +35,7 @@ HTC 7 Mozart, model T8698 (also T8697, T8699, "HD3"); ids `MOZA1000` and `PD67**
 | Screen | 3.7 inch, 480 x 800 | Source |
 | WiFi and Bluetooth | Broadcom BCM4329 revision B1, one chip | ROM |
 | Bluetooth | 2.1, classic only, no LE | Source |
-| Touch | An Atmel maXTouch at I2C 0x4A **or** a Cypress TrueTouch: the ROM's driver handles both, so two digitisers were made. Bootloader: `TOUCH C1(v69)` | ROM; which one ours has: Unknown |
+| Touch | An Atmel maXTouch at I2C 0x4A **or** a Cypress TrueTouch: the ROM's driver handles both, so two digitisers were made. Bootloader: `TOUCH C1(v69)` | ROM; which one the test phone has: Unknown |
 | Sound | A Texas Instruments codec at I2C 0x18 (the TLV320AIC3254 kind), a speaker amplifier and a headset one | ROM |
 | Light and proximity sensor | Intersil ISL29028 | ROM |
 | Compass | AKM AK8975B | ROM |
@@ -55,15 +55,15 @@ Physical addresses unless said.
 | What | Where | How sure |
 |---|---|---|
 | RAM, as Windows maps it | 0x20000000 to 0x27A00000 (122 MB) and 0x28000000 to 0x2E800000 (104 MB). Windows' RAM table in `nk.exe` (at 0x80522f24): virtual 0x80000000 is 0x20000000, virtual 0x88000000 is 0x28000000 | ROM |
-| HTC's shared blocks, kept out of RAM by Windows | 0x27A00000 (5 MB) and 0x27F00000 (1 MB), mapped by Windows at virtual 0xAE100000 and 0xAE000000. Who reads them is unknown, so our tree reserves 0x27A00000 to 0x28000000 | ROM |
-| RAM our tree gives Linux | 0x20000000 to 0x2E700000, less the reserve above. Linux runs from 0x20008000 | Our choice; 0x20000000 as RAM is Source for the HD7 (HtcLeoPkg), ROM for the Mozart |
-| Kernel log kept over a restart (ramoops) | 0x2E6C0000, 256 KB, the top of the RAM given to Linux. The HD2's place, 0x2FFC0000, is above Windows' RAM on the Mozart and not known to be free | Our choice |
+| HTC's shared blocks, kept out of RAM by Windows | 0x27A00000 (5 MB) and 0x27F00000 (1 MB), mapped by Windows at virtual 0xAE100000 and 0xAE000000. Who reads them is unknown, so the Mozart device tree reserves 0x27A00000 to 0x28000000 | ROM |
+| RAM the device tree gives Linux | 0x20000000 to 0x2E700000, less the reserve above. Linux runs from 0x20008000 | Project choice; 0x20000000 as RAM is Source for the HD7 (HtcLeoPkg), ROM for the Mozart |
+| Kernel log kept over a restart (ramoops) | 0x2E6C0000, 256 KB, the top of the RAM given to Linux. The HD2's place, 0x2FFC0000, is above Windows' RAM on the Mozart and not known to be free | Project choice |
 | Memory shared with the radio side | 0x00100000, 1 MB (Windows: virtual 0x8E900000) | ROM |
 | The register block with the rings to the radio side | 0xAC100000 (Windows: 0xB1B57000) | ROM |
 | SD controllers 1 to 4 | 0xA0300000, 0xA0400000, 0xA0500000, 0xA0600000 | ROM; the same as the HD2 |
 | I2C controller | 0xA9900000 (the chip's one I2C controller; the MicroP and the charger are on it) | ROM for the address; the charger on it Inferred |
 | GPIO blocks | 0xA9000000 and 0xA9100000; pin setup blocks 0xA8E00000 and 0xA8F00000 | ROM |
-| Display engine (MDP) | 0xAA200000; our `qsd8250-bootfb` reads its DMA_P registers (config +0x90000, size +0x90004, buffer +0x90008, stride +0x9000C) to find the screen the bootloader left lit | Source (the HD2); the Mozart Inferred |
+| Display engine (MDP) | 0xAA200000; the `qsd8250-bootfb` driver reads its DMA_P registers (config +0x90000, size +0x90004, buffer +0x90008, stride +0x9000C) to find the screen the bootloader left lit | Source (the HD2); the Mozart Inferred |
 | The HD7's screen under Windows Phone | 0x2E744000 | Source (HTC-HD7-Internals); the Mozart's: Unknown, read from the MDP at boot |
 
 Windows' device table in `nk.exe` (at 0x80506e20, 67 rows of virtual, physical / 256, size, flags) is how every address above was turned from a virtual one in a driver into a physical one.
@@ -75,7 +75,7 @@ Windows' device table in `nk.exe` (at 0x80506e20, 67 rows of virtual, physical /
 | 42 | Power key, low when pressed | ROM (the key driver's direct keys); "low when pressed" Source (the HD7) |
 | 94 | Volume up | ROM |
 | 41 | Volume down | ROM |
-| 151, 152 | The camera key's two levels. Which is the half press is **Guessed** (our tree: 151 half, 152 full) | ROM for the pair |
+| 151, 152 | The camera key's two levels. Which is the half press is **Guessed** (the device tree has 151 half, 152 full) | ROM for the pair |
 | 40 | Near the headphone socket's code in the key driver's table; what it is: Unknown | ROM |
 | 127 | WiFi power (WIFI_EN), high for on; the ROM waits 200 ms before and 120 ms after | ROM: `msm7x00_sdhc.dll` says "WIFI_EN output high" beside setting pin 127 to 1 |
 | 37 | WiFi interrupt, high while the chip has something to be read | ROM, two: `bcmsddhd.dll` sets it as its interrupt; the SD driver parks it with a pull-down when WiFi is off; `nvram.txt` says the chip drives its line high |
@@ -92,12 +92,12 @@ How the ROM's GPIO driver (`gpio.dll`) is called, for anyone reading more driver
 
 Read from the ROM's `battery.dll` (all 33 of its I2C calls go to device byte 0xD4, which is 0x6A) and checked against TI's datasheet SLVSA48A. **ROM, two** unless said.
 
-| Register | What we know |
+| Register | What is known |
 |---|---|
-| 0x00 CONTROL | Bits 1 and 0 (CH_EN): 00 off, 10 charge (what Windows writes), 11 charge and start again by itself (what we write), **01 is boost mode, which puts 5 V out on the cable: never write it**. Bit 5: the current monitor, on |
+| 0x00 CONTROL | Bits 1 and 0 (CH_EN): 00 off, 10 charge (what Windows writes), 11 charge and restart by itself (what this driver writes), **01 is boost mode, which puts 5 V out on the cable: never write it**. Bit 5: the current monitor, on |
 | 0x01 CONFIG_A | 0x29 at start: 1050 mA charge, 100 mA to finish. Bit 7 (LMTSEL) set only for the 100 mA ways |
 | 0x02 CONFIG_B | Bits 7 and 6, the input limit: 00 100 mA, 01 **500 mA (a USB port)**, 10 **975 mA (a wall charger)**. Bits 5 to 0, the voltage to fill to: 3.50 V and 20 mV a step; 0x23 is 4.20 V, 0x1C is 4.06 V. Windows fills to 4.20 V up to 48.0 C and 4.06 V above |
-| 0x03 CONFIG_C | Windows writes 0x83 (0x8B during a CDMA call). We write 0x93: TERM_EN (bit 4) on, so the chip ends the charge itself at the finishing current. Ours, from the datasheet |
+| 0x03 CONFIG_C | Windows writes 0x83 (0x8B during a CDMA call). This driver writes 0x93: TERM_EN (bit 4) on, so the chip ends the charge itself at the termination current. A project choice, from the datasheet |
 | 0x04 CONFIG_D | 0x50: the most ever allowed, 1050 mA and 4.20 V. **The chip takes it only as the first write after power-up** |
 | 0x06 STATUS_A | CHSTAT: 1 or 4 charging, 2 done, 0 no cable |
 | 0x08 to 0x0A INT1 to INT3 | Cleared by reading. INT2 bit 6 is "bad adaptor", which is what the chip says when asked to charge with no cable: not a fault |
@@ -106,7 +106,7 @@ Read from the ROM's `battery.dll` (all 33 of its I2C calls go to device byte 0xD
 | Start order (`InitBatteryHWInterface`) | CONFIG_D 0x50 first, 0x0F 0x01, CONTROL bit 5 on, CONFIG_A 0x29, the masks |
 | Watchdog | The chip stops charging 32 minutes after the last I2C word to it. **Datasheet** only. So a hung kernel stops charging by itself |
 
-Our driver (`kernel/src/drivers/starnet/tps65200-charger.c`) looks every 30 s, asks for a charge at 500 mA to 4.20 V, reads back what the chip did, stops above 55.0 C or below 0 C (our limits; Windows' own were not read), fills only to 4.06 V when it has no temperature, and rests 30 minutes after 8 hours of charging. Nothing tells a wall charger from a PC port, so 975 mA is set by hand: write 975000 to `/sys/class/power_supply/tps65200/input_current_limit`.
+The driver (`kernel/src/drivers/starnet/tps65200-charger.c`) checks every 30 s, asks for a charge at 500 mA to 4.20 V, reads back what the chip did, stops above 55.0 C or below 0 C (project limits; Windows' own were not read), fills only to 4.06 V when it has no temperature, and rests 30 minutes after 8 hours of charging. Nothing tells a wall charger from a PC port, so 975 mA is set by hand: write 975000 to `/sys/class/power_supply/tps65200/input_current_limit`.
 
 ## The battery: HTC's DEX link to the radio side
 
@@ -114,7 +114,7 @@ Read from the ROM's `OEM_Misc.dll` (the DEX driver) and `battery.dll`. **ROM.** 
 
 | What | Where and how |
 |---|---|
-| The block | 0x001EFE00 in the shared memory: +0x00 command (bit 8 set: data goes with it), +0x04 status (0x200 failed, 0x100 data came back), +0x08 a serial we raise, +0x0C the radio side's copy when it has answered, +0x10 the battery readings, +0x20 data, +0x24 data back, +0x28 what the radio side says unasked |
+| The block | 0x001EFE00 in the shared memory: +0x00 command (bit 8 set: data goes with it), +0x04 status (0x200 failed, 0x100 data came back), +0x08 a serial number the host increments, +0x0C the radio side's copy when it has answered, +0x10 the battery readings, +0x20 data, +0x24 data back, +0x28 what the radio side says unasked |
 | Ringing it | Write 1 to 0xAC100410 (the radio side's interrupt 4) |
 | Battery command | 0x8A. Five 16-bit ADC values come back at 0x001EFE10: battery id, temperature, voltage, current, one more |
 | Other commands seen | 0x15 and 0x16, PMIC regulators on and off with a bit mask; 0x8E, restart the ARM9 |
@@ -123,9 +123,9 @@ Read from the ROM's `OEM_Misc.dll` (the DEX driver) and `battery.dll`. **ROM.** 
 | Current | mA = (raw - 2816) x 1.0254. Which sign is charging is **Inferred** |
 | Temperature | A thermistor, B = 4360: raw / (4096 - raw) is its resistance over its resistance at 25 C |
 | Sanity | Windows asks again when the voltage's raw value is outside 2554 to 4012, or the temperature's or current's is over 4096 |
-| Percent | Windows' own table, mV for 100 % down to 0 % in tenths (the first of four battery kinds): 4055 3974 3907 3845 3795 3764 3743 3719 3675 3581 3581. Windows also counts charge in and out, which we do not, so **our percentage is an estimate** (straight lines between those points, 3400 mV as empty, 0.15 ohm for the current: both ours, to tune on the phone) |
+| Percent | Windows' own table, mV for 100 % down to 0 % in tenths (the first of four battery kinds): 4055 3974 3907 3845 3795 3764 3743 3719 3675 3581 3581. Windows also counts charge in and out, which this driver does not, so **the percentage is an estimate** (straight lines between those points, 3400 mV as empty, 0.15 ohm for the current: both project choices, to tune on the phone) |
 
-Our driver: `kernel/src/drivers/starnet/dex-battery.c`. If the radio side does not answer, there is no percentage and the charger still charges. `/sys/devices/platform/battery@1efe00/raw` shows exactly what came back.
+Driver: `kernel/src/drivers/starnet/dex-battery.c`. If the radio side does not answer, there is no percentage and the charger still charges. `/sys/devices/platform/battery@1efe00/raw` shows exactly what came back.
 
 ## The MicroP (I2C 0x66, device byte 0xCC)
 
@@ -139,9 +139,9 @@ Our driver: `kernel/src/drivers/starnet/dex-battery.c`. If the radio side does n
 | 0x53 | write 7 | Unknown. The Nexus One's top light is 0x53 in Linux |
 | 0x56 | read 4 | Unknown |
 | 0x25 | write 4 | Unknown |
-| **0x51** | **not in the table** | The HD2's light command (LED_CTRL), which our light driver sends. **So the Mozart's light may need another command: Unknown until tried** |
+| **0x51** | **not in the table** | The HD2's light command (LED_CTRL), which this project's light driver sends. **So the Mozart's light may need another command: Unknown until tried** |
 
-The tilt sensor's axes: `accpdd_htc.dll` hands Windows Phone X/1000, **-Y/1000**, Z/1000, and Windows Phone reports gravity's way round. So for Linux (Android's convention) X is the chip's -X, Y the chip's Y, Z the chip's -Z: the chip sits turned half round about the long axis. Our tree: `starnet,axes = <(-1) 2 (-3)>`. **ROM**, not seen. Register 0x14 bits 4 and 3 are the range, register 0x0A bit 0 sleep, register 0x00 the chip id (0x02 is a BMA150).
+The tilt sensor's axes: `accpdd_htc.dll` hands Windows Phone X/1000, **-Y/1000**, Z/1000, and Windows Phone reports gravity's way round. So for Linux (Android's convention) X is the chip's -X, Y the chip's Y, Z the chip's -Z: the chip sits turned half round about the long axis. The device tree sets `starnet,axes = <(-1) 2 (-3)>`. **ROM**, not seen. Register 0x14 bits 4 and 3 are the range, register 0x0A bit 0 sleep, register 0x00 the chip id (0x02 is a BMA150).
 
 ## WiFi
 
@@ -155,15 +155,15 @@ The tilt sensor's axes: `accpdd_htc.dll` hands Windows Phone X/1000, **-Y/1000**
 | Supply | None switched for this slot (the SD driver switches PMIC regulator 23 for the card slots only) | ROM |
 | Sleep clock | Not switched by any driver read: always on | Inferred |
 
-Linux's `brcmfmac` loads that 2010 firmware with our patch (`kernel/patches/brcmfmac-2010-firmware.patch`). Three things differ from the firmware brcmfmac was written for: data and event packets use BDC header version 1 (no data offset; the last byte is the signal), events are version 1 (46 bytes, no interface numbers), and scan results are `wl_bss_info` version 108. Each change is taken only on those old version numbers. The interrupt must be a **level**, not an edge: the chip holds its pin while it has more to be read.
+Linux's `brcmfmac` loads that 2010 firmware with `kernel/patches/brcmfmac-2010-firmware.patch`. Three things differ from the firmware brcmfmac was written for: data and event packets use BDC header version 1 (no data offset; the last byte is the signal), events are version 1 (46 bytes, no interface numbers), and scan results are `wl_bss_info` version 108. Each change is taken only on those old version numbers. The interrupt must be a **level**, not an edge: the chip holds its pin while it has more to be read.
 
 If the Mozart's own firmware will not talk on the phone, the fallback is `brcmfmac4329-sdio.bin` from linux-firmware, with the Mozart's own NVRAM kept.
 
 ## How it starts
 
 - **HTC's bootloader** (SPL), after HSPL, loads whatever is in the OS partition into RAM and jumps to it, if it looks like a Windows CE kernel: `ECEC` at offset 0x40 and a ROMHDR. **Source** (HtcLeoPkg starts UEFI on the HD2 and HD7 this way; qemu-hd2 copies the HD2's SPL doing it). For the Mozart's SPL: **Unknown** until tried.
-- **Our loader** (`kernel/shim.S`, exactly 8192 bytes): `ECEC` at 0x40, a ROMHDR at 0x900 with physfirst 0x80000000. It switches to SVC mode, turns the MMU and caches off, clears the Scorpion's auxiliary control bits as HtcLeoPkg's BootShim does, copies the kernel that follows it (from offset 0x2000) to 0x21000000 (backwards when the two overlap), and starts it with r0 = 0, r1 = ~0, r2 = 0. The device tree is appended to zImage. Linux then decompresses to 0x20008000.
-- **Linux**: HTC-Leo-Revival-Project/linux, branch stable, commit `17e4827` (Linux 7.1.6), with our `kernel/src/` laid over it and our patches applied, everything built in (no modules), XZ compressed. Starnet OS is the initramfs's `/init`, with the WiFi firmware beside it at `/lib/firmware/brcm/`.
+- **The loader** (`kernel/shim.S`, exactly 8192 bytes): `ECEC` at 0x40, a ROMHDR at 0x900 with physfirst 0x80000000. It switches to SVC mode, turns the MMU and caches off, clears the Scorpion's auxiliary control bits as HtcLeoPkg's BootShim does, copies the kernel that follows it (from offset 0x2000) to 0x21000000 (backwards when the two overlap), and starts it with r0 = 0, r1 = ~0, r2 = 0. The device tree is appended to zImage. Linux then decompresses to 0x20008000.
+- **Linux**: HTC-Leo-Revival-Project/linux, branch stable, commit `17e4827` (Linux 7.1.6), with `kernel/src/` laid over it and the patches in `kernel/patches/` applied, everything built in (no modules), XZ compressed. Starnet OS is the initramfs's `/init`, with the WiFi firmware beside it at `/lib/firmware/brcm/`.
 - **The kernel line** (Mozart tree): `console=ttyGS0 console=tty0 rodata=off starnet.station=<host:port> starnet.store=/dev/mmcblk0:-1048576 starnet.report=1`.
 
 ### The NBH file and the OS flash
@@ -174,13 +174,13 @@ Worked out from the Orange UK 1.30 ROM; `kernel/nbh.mjs` reads and writes it. **
 - Inner image: `HTCIMAGE` (one character a u32), device at 0x20 (`PD6710000`), section types at 0x40, offsets at 0xC0, lengths at 0x140, version at 0x1E0, language at 0x1F0, CID at 0x200 (`ORANG001`), sections from 0x2200. Types: 0x300 radio (25.6 MB), 0x200 bootloader (1 MB), 0x400 OS (214.8 MB), 0x380 a 71-byte radio note.
 - The OS section (`D000FF`) is a sparse copy of the whole 512 MB OS flash: 818 of 2,048 blocks of 64 pages, each page 4,096 bytes plus 6 spare. Block 0 (and its copy) is the partition table, `FLPART10` records.
 - Partitions, by first block: LOGO 2, BLDR 7, BSP 13, DPP 16, USP 19, SLDR1 52, SLDR2 78, **NK 104**, IMGFS 131, User 1624. Windows' kernel starts at block 104 with `ECEC` at 0x40 and runs from 0x80500000; the loader BLDR from 0x21000000.
-- Our NBH: the ROM's table and every partition before NK as they are, our image in NK (19 of its 27 blocks; 26 are sure to be good, so it leaves room for bad ones), IMGFS and User erased, one OS section, the ROM's own device, CID and version, signatures blank (HSPL does not check them: **Source**, the HD7 project's unsigned NBHs).
+- The generated NBH: the ROM's table and every partition before NK unchanged, the Starnet image in NK (19 of its 27 blocks; 26 are sure to be good, so it leaves room for bad ones), IMGFS and User erased, one OS section, the ROM's own device, CID and version, signatures blank (HSPL does not check them: **Source**, the HD7 project's unsigned NBHs).
 
 ### Windows Phone's file system (IMGFS)
 
-`kernel/imgfs.mjs` reads it, all 4,669 files of our ROM. Directory blocks start with 0x2F5314CE; 52-byte entries (0xFFFFFEFE a module, 0xFFFFF6FE a file, 0xFFFFF6FD a module's section, 0xFFFFFEFB a long name); files in 4 KB chunks, stored or compressed with LZ77+Huffman ([MS-XCA] 2.2, "XPH"). A block the OS section leaves out (774 on our ROM) is skipped, as the flash's bad-block skipping does. The file has the full layout.
+`kernel/imgfs.mjs` reads it, all 4,669 files of the Orange UK 1.30 ROM. Directory blocks start with 0x2F5314CE; 52-byte entries (0xFFFFFEFE a module, 0xFFFFF6FE a file, 0xFFFFF6FD a module's section, 0xFFFFFEFB a long name); files in 4 KB chunks, stored or compressed with LZ77+Huffman ([MS-XCA] 2.2, "XPH"). A block the OS section leaves out (774 on that ROM) is skipped, as the flash's bad-block skipping does. The file has the full layout.
 
-## Our kernel files
+## Kernel files
 
 | File | What |
 |---|---|
@@ -205,11 +205,11 @@ Worked out from the Orange UK 1.30 ROM; `kernel/nbh.mjs` reads and writes it. **
 
 ## Traps and fixes
 
-What cost us time, so it need not cost you.
+Problems already found and solved, so they need not be solved again.
 
 ### Unlocking
 
-1. **A 30 GB USB stick hung on "Loading"** all night and wrote nothing. An SD card through a USB card reader (ours 2 GB) was fine. A 128 MB drive was too small for the 242 MB ROM. Whether a bigger SD card works through the reader too is untested.
+1. **A 30 GB USB stick hung on "Loading"** all night and wrote nothing. A 2 GB SD card in a USB card reader worked. A 128 MB drive was too small for the 242 MB ROM. Whether a bigger SD card works through the reader too is untested.
 2. **The card reader's light stayed dark** on "Enter USB Host Mode.." for a while before the flash began. Wait.
 3. **No goldcard was needed** to put Orange's older signed ROM on an Orange phone with SPL 4.6.
 4. **The bootloader said "Serial"** and the unlock tool could not reach it, until the "HTC USB Sync" driver went on (USB 0BB4:00CE). Windows Settings does not offer it; Windows Update does, when asked directly.
@@ -234,9 +234,9 @@ What cost us time, so it need not cost you.
 20. **The HD2 has no DS2746 on the Mozart, and no charger pin.** The Mozart's charger is an I2C chip that must be told to charge, and its battery is read from the radio side. Without a driver for the charger the phone may not charge at all under Linux.
 21. **The TPS65200 takes CONFIG_D only as its first write.** Send it first.
 22. **Never write CH_EN = 01**: that is boost mode, 5 V out on the cable.
-23. **Our charger's first look once ran before the battery driver existed**, and filled to 4.06 V (no temperature known) for 30 s without saying so. Fixed: the first look waits a second, and every change of target is logged.
+23. **The charger driver's first check once ran before the battery driver existed**, and filled to 4.06 V (no temperature known) for 30 s without saying so. Fixed: the first look waits a second, and every change of target is logged.
 24. **Nothing in the Mozart's Windows speaks proc_comm**, the way the Leo kernel asks the radio side for every clock and regulator, and the Leo kernel waits for ever for an answer. If the Mozart's radio side does not answer, the kernel stopped at its first clock, before the screen had a console. Now each wait ends after 2 s and the kernel carries on (`patches/msm-proc_comm-timeout.patch`); Starnet OS then says THE RADIO SIDE IS SILENT on its lock screen. Proved against a silent stand-in in qemu-hd2 only.
-25. **Windows keeps 6 MB at 0x27A00000 out of its RAM.** Our Mozart tree reserves it too, and moved ramoops below 0x2E800000.
+25. **Windows keeps 6 MB at 0x27A00000 out of its RAM.** The Mozart device tree reserves it too, and moved ramoops below 0x2E800000.
 26. **The HD2's light command (0x51) is not in the Mozart's MicroP table.** The light may need another.
 27. **The DS2746 driver once rounded a full battery to 99 %.** Fixed by rounding the count and the percentage.
 
@@ -322,7 +322,7 @@ The kernel build machine is Alpine Linux 3.24 for x86 in QEMU with the Windows h
 | Thing | Sandbox (QEMU virt) | qemu-hd2 | Mozart |
 |---|---|---|---|
 | Unlock: downgrade, RSPL, HSPL | | | **Seen** |
-| Our loader starting Linux, both as the SPL's raw hand-off and flashed in a NAND image | | Yes | No |
+| The loader starting Linux, both as the SPL's raw hand-off and flashed in a NAND image | | Yes | No |
 | Screen found from the display engine and drawn on | | Yes (480x800, 16-bit) | No |
 | Keys | Yes | Yes (the HD2's matrix) | No |
 | The light | Yes (pretend lamps) | Yes (steady green, amber, off; not blinking) | No |
@@ -334,13 +334,13 @@ The kernel build machine is Alpine Linux 3.24 for x86 in QEMU with the Windows h
 | Sound | Yes (the PC's speakers, or files in the tests) | No driver | No driver |
 | The SIM | No | No | No |
 
-The stand-ins in qemu-hd2 were made from the same reading of the ROM and the datasheet as the drivers. A pass shows the drivers do what we meant, not that the phone agrees.
+The stand-ins in qemu-hd2 were made from the same reading of the ROM and the datasheet as the drivers. A pass shows the drivers do what was intended, not that the phone behaves the same.
 
 ## What only the phone can prove
 
 The first test start (planned, with a full battery and Windows put back after), in order:
 
-1. **Does it start at all?** The Mozart's SPL taking our image; its radio side answering proc_comm for the clocks. A dark screen points here first.
+1. **Does it start at all?** The Mozart's SPL accepting the image; its radio side answering proc_comm for the clocks. A dark screen points here first.
 2. **Does it charge?** `charger chip TPS65200` in the log, then `charger: charging (limit 500 mA ...)` within 30 s of a cable going in, and the battery not falling.
 3. **Does the battery read?** `battery over DEX: ... mV`, sane against Windows' own figure just before; the current turning when the cable goes in.
 4. **Does WiFi come up?** `mmc1: new SDIO card` (power pin and slot right), brcmfmac's firmware line (the 2010 firmware talks), a scan and a join (interrupt pin right).
@@ -356,8 +356,8 @@ Four marks are painted on the screen the bootloader leaves lit: white strips acr
 
 | On the screen | Means |
 |---|---|
-| No strip | The bootloader never started our file, or its screen is not where the display engine says |
-| One strip | Our loader started and died copying the kernel |
+| No strip | The bootloader never started the image, or its screen is not where the display engine says |
+| One strip | The loader started and died copying the kernel |
 | Two strips | The kernel started and died before it was properly up: memory map or device tree |
 | Three strips, no text | The kernel hung before a console: something asked of the hardware never returned |
 | Text, then Starnet OS | It started: read the lock screen |

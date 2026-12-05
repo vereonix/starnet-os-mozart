@@ -1,105 +1,111 @@
-# Starnet OS on the HTC 7 Mozart
+# Starnet OS for the HTC 7 Mozart
 
-Linux and a tiny OS of our own for a 2010 Windows Phone, the **HTC 7 Mozart** (T8698). The goal: wipe Windows Phone and turn the phone into a small, light handheld for a home system.
+A Linux port and a minimal phone operating system for the **HTC 7 Mozart** (T8698, 2010), a first-generation Windows Phone built on the Qualcomm QSD8250.
 
-This repo has everything we made along the way: the unlock as we did it, our own kernel for the Mozart (Linux 7.1.6), the drivers we wrote from the phone's own ROM, the tools that read and write HTC's ROM files, and **Starnet OS**, a whole phone OS in one small C program.
+The project replaces Windows Phone with:
 
-> **Where it stands (5 Dec 2026)**
-> - **Unlocked**: our Mozart now has HSPL 1.32, done on the real phone on 4 Dec.
-> - **Linux boots in an emulator**, by the same route the Mozart's bootloader will take, with the screen, keys, light, battery, WiFi and charging working there.
-> - **Nothing of ours has run on the real phone yet.** The first test start is next. Every claim below says whether it was seen on the phone, or only in the emulator.
+- **A Linux 7.1.6 kernel** for the Mozart, based on the HTC Leo Revival Project's close-to-mainline tree for the HTC HD2, with new drivers written from the Mozart's own Windows Phone ROM.
+- **A loader** that HTC's bootloader starts in place of the Windows kernel, and a tool that packs it into a flashable NBH file.
+- **Starnet OS**, a complete phone system in a single static C program of about 126 KB: screen, touch, keys, WiFi (WPA2 built in), sound, notification light, vibration and auto-rotate.
 
-Written by Vereonix, with Claude (Anthropic's AI) doing most of the reading, coding and testing. If you are an AI helping with this, start at [AGENTS.md](AGENTS.md).
+It also documents the bootloader unlock (SPL downgrade, RSPL, HSPL) step by step, as carried out on a T8698 in December 2026.
 
-| The phone, unlocked (4 Dec) | Our kernel in the emulator, charging | Starnet OS's home, in its sandbox |
+> **Status (December 2026)**
+> - **Bootloader unlock**: complete and verified on a T8698. See [GUIDE.md](GUIDE.md).
+> - **Kernel and Starnet OS**: boot in the qemu-hd2 emulator by the same route the Mozart's bootloader uses, with display, keys, light, battery, charging and WiFi working.
+> - **Not yet run on Mozart hardware.** The first hardware boot is the next milestone. Throughout this repository, every result states whether it was seen on the phone or only in an emulator.
+
+Built by Vereonix with Claude (Anthropic's AI model), which did most of the research, code and testing. AI agents picking this project up should start at [AGENTS.md](AGENTS.md).
+
+| HSPL 1.32 on a Mozart | The kernel charging, in qemu-hd2 | Starnet OS home screen, in the sandbox |
 |---|---|---|
-| ![HSPL 1.32 on the Mozart's bootloader screen](docs/images/phone-5-hspl-1.32.webp) | ![Starnet OS on our kernel in qemu-hd2, charging](docs/images/emu-1-mozart-charging.png) | ![Starnet OS's widget home, made-up figures](docs/images/sandbox-3-home.png) |
+| ![HSPL 1.32 on the Mozart's bootloader screen](docs/images/phone-5-hspl-1.32.webp) | ![Starnet OS on the Mozart kernel in qemu-hd2, charging](docs/images/emu-1-mozart-charging.png) | ![Starnet OS's widget home screen with sample data](docs/images/sandbox-3-home.png) |
 
-The last two are emulators, not the phone. The figures on the home are made up by the stand-in station.
+The second and third images are from emulators. The home screen shows sample data from the stand-in server.
 
-## What was done
+## Status
 
-| Step | State | Where |
+| Component | Status | Details |
 |---|---|---|
-| Bootloader downgrade, SPL 4.6 to 1.30 | **Done on the phone**, 4 Dec | [GUIDE.md](GUIDE.md), step 2 |
-| HTC USB Sync driver, so the bootloader says USB and not Serial | **Done on the phone** | [GUIDE.md](GUIDE.md), step 3 |
-| RSPL (the unlock in RAM only, the safe test) | **Done on the phone** (second try) | [GUIDE.md](GUIDE.md), step 4 |
-| HSPL 1.32 (the unlock written for good) | **Done on the phone**, stays over a restart | [GUIDE.md](GUIDE.md), step 5 |
-| Our kernel: Linux 7.1.6, from the HTC Leo Revival Project's tree | Built; boots in the qemu-hd2 emulator | `kernel/` |
-| Our loader, a Windows CE header the bootloader starts like Windows | Built; works in the emulator | `kernel/shim.S` |
-| A flashable file (NBH) with only the OS part replaced | Made and read back; **never flashed** | `kernel/nbh.mjs` |
-| Reading the Mozart's own ROM: its file system, its drivers, its pins | Done, all 4,669 files read | `kernel/imgfs.mjs` |
-| WiFi (BCM4329) with the phone's own 2010 firmware | Works in the emulator | `kernel/patches/` |
-| The WiFi chip's two pins, read from the ROM (power 127, interrupt 37) | Built in; works in the emulator with stand-ins | `kernel/src/` |
-| Charging (a TI TPS65200 chip) and the battery (over HTC's DEX link) | Drivers written from the ROM; work against stand-ins | `kernel/src/drivers/starnet/` |
-| The tilt sensor behind the MicroP chip | Driver written from the ROM; works against a stand-in | `kernel/src/drivers/starnet/` |
-| A dark screen that still tells: marks painted before there is any text, a time limit on the radio side, a report on the lock screen | Works in the emulator, against a silent stand-in | `kernel/shim.S`, `kernel/patches/` |
-| Starnet OS: screen, keys, WiFi, sound, the light, auto-rotate | Works in its own sandbox emulator | `os/`, `sandbox/` |
-| Touch, sound, the SIM on the Mozart | **Not started**: no driver yet | [AGENTS.md](AGENTS.md), "Open work" |
+| Bootloader downgrade, SPL 4.6 to 1.30 | Verified on hardware | [GUIDE.md](GUIDE.md), step 2 |
+| HTC USB Sync driver (bootloader shows USB, not Serial) | Verified on hardware | [GUIDE.md](GUIDE.md), step 3 |
+| RSPL, the in-RAM unlock test | Verified on hardware | [GUIDE.md](GUIDE.md), step 4 |
+| HSPL 1.32, the permanent unlock | Verified on hardware; survives a restart | [GUIDE.md](GUIDE.md), step 5 |
+| Linux 7.1.6 kernel for the Mozart | Boots in qemu-hd2 | `kernel/` |
+| Loader (Windows CE header, started by HTC's SPL) | Works in qemu-hd2 | `kernel/shim.S` |
+| Flashable NBH (OS partition only) | Builds and verifies; not yet flashed | `kernel/nbh.mjs` |
+| Windows Phone ROM reader (NBH, IMGFS, XPRESS) | Reads all 4,669 files of the Orange UK 1.30 ROM | `kernel/nbh.mjs`, `kernel/imgfs.mjs` |
+| WiFi, BCM4329 with the phone's own 2010 firmware | Works in qemu-hd2 | `kernel/patches/` |
+| WiFi power and interrupt pins (GPIO 127, 37) | From the ROM; works in qemu-hd2 against stand-ins | `kernel/src/` |
+| Charger (TI TPS65200) and battery (HTC DEX link) | From the ROM and datasheet; works in qemu-hd2 against stand-ins | `kernel/src/drivers/starnet/` |
+| Tilt sensor (behind HTC's MicroP chip) | From the ROM; works in qemu-hd2 against a stand-in | `kernel/src/drivers/starnet/` |
+| Boot diagnostics: screen marks before any console, radio-side timeout, lock screen report | Works in qemu-hd2 | `kernel/shim.S`, `kernel/patches/` |
+| Starnet OS | Works in its QEMU sandbox | `os/`, `sandbox/` |
+| Touch, audio, SIM and modem on the Mozart | Not started: no drivers yet | [AGENTS.md](AGENTS.md), "Open work" |
 
-## Things we learnt the hard way
+## Known pitfalls
 
-- **A big USB stick did not work for the downgrade.** A 30 GB stick on the Y cable sat on "Loading" all night and wrote nothing. An **SD card through a USB card reader** (ours was 2 GB) was fine, first time.
-- **No goldcard was needed** on our Orange UK phone: its locked 4.6 bootloader took Orange's own older signed ROM (1.30) from the card.
-- **The bootloader screen said "Serial", not "USB"**, and the unlock tool could not reach it, until Windows Update's **HTC USB Sync** driver went on. Windows Settings does not list it: you have to ask Windows Update for it directly (`tools/windows/Setup-Handset-Driver.ps1`).
-- **RSPL can halt on a black screen.** Pull the battery and run it again. The tool itself warns of this.
-- **A typo in the Linux pin driver** for this chip family (QSD8250) meant no pin from 122 to 152 could ever raise an interrupt. On the Mozart that is the camera key. Fixed in `kernel/patches/pinctrl-qsd8250-bank6.patch`.
-- **The 2010 WiFi firmware speaks an older dialect** than Linux's brcmfmac driver expects. Three small changes taught it, without breaking newer firmware.
+- **Large USB sticks may not work for the downgrade.** A 30 GB stick on the Y cable stayed on "Loading" overnight and wrote nothing. A 2 GB SD card in a USB card reader worked first time.
+- **A goldcard was not needed** to flash the operator's own older signed ROM (Orange UK 1.30) onto an Orange UK phone with SPL 4.6.
+- **If the bootloader screen says "Serial" instead of "USB"**, the unlock tool cannot reach the phone. Install the HTC USB Sync driver from Windows Update. Windows Settings does not list it, so request it directly (`tools/windows/Setup-Handset-Driver.ps1`).
+- **RSPL can halt on a black screen.** Remove the battery and run it again. The tool itself warns of this.
+- **The Linux QSD8250 pin driver** read bank 6's interrupt status from the wrong register, so GPIO 122 to 152 could never raise an interrupt. On the Mozart that includes the camera key. Fixed in `kernel/patches/pinctrl-qsd8250-bank6.patch`.
+- **The 2010 BCM4329 firmware uses an older protocol** than Linux's brcmfmac driver expects. `kernel/patches/brcmfmac-2010-firmware.patch` adds it without affecting newer firmware.
 
-The full list, with every fix, is in [AGENTS.md](AGENTS.md), "Traps and fixes".
+The full list is in [AGENTS.md](AGENTS.md), "Traps and fixes".
 
-## What is in here
-
-```
-GUIDE.md        Step by step: unlock the phone, then build and test our kernel and OS
-AGENTS.md       For AIs and anyone digging in: every pin, register and address, its source, how sure it is
-os/             Starnet OS: one static ARM program that is the whole system (C, no libraries but libc)
-sandbox/        Starnet OS on an emulated ARM board on a Windows PC, the phone drawn on a web page, and tests
-kernel/         The Mozart's kernel: the build machine, our patches and drivers, the loader, the ROM tools
-  src/            Laid over the Leo Revival Project's Linux tree: our device trees, drivers and config
-  patches/        Our changes to Linux files we did not write, and to the qemu-hd2 emulator
-  vm/             The scripts the build machine runs (an Alpine Linux in QEMU)
-  moz/, tilt/     Stand-ins added to the emulator to test the Mozart's own charger, battery, WiFi pins and tilt sensor
-tools/windows/  The USB drivers for the phone, asked of Windows Update directly
-docs/images/    Photos of the unlock on our phone
-```
-
-## What is not in here, and why
-
-- **No ROM files and nothing cut from them**: not HTC's ROMs, not the WiFi firmware (`rtecdc1.bin`) or its settings (`nvram.txt`), not our disassembly of HTC's drivers. They are not ours to share. [GUIDE.md](GUIDE.md) says where to get each and how to take what is needed from your own ROM with our tools.
-- **No unlock tools.** The DFT RSPL and HSPL tool is the Dark Forces Team's, from their XDA thread; the guide links to it.
-- **No built kernel or NBH.** Build your own; a built image may carry a WiFi password.
-- **The private half of Starnet.** Starnet OS shows what a home "station" sends it. The station is private; `sandbox/standin.mjs` speaks the same plain-text lines with made-up figures, so everything here runs without it. The lines are in [AGENTS.md](AGENTS.md), "The station protocol".
-
-## Building it
-
-On a Windows PC with Node 24, QEMU and Zig. The kernel is built inside an Alpine Linux that QEMU runs with the Windows hypervisor, so no WSL is needed. Details and every download: [GUIDE.md](GUIDE.md), step 6.
+## Repository layout
 
 ```
-node sandbox/build.mjs                 Starnet OS, for the sandbox
-node sandbox/sandbox.mjs --open        the phone on a web page, at http://localhost:8961
-node kernel/kbuild.mjs setup           once: the build machine
-node kernel/kbuild.mjs kernel          the Mozart's kernel, with Starnet OS inside
+GUIDE.md        Step-by-step guide: unlock the phone, then build and test the kernel and Starnet OS
+AGENTS.md       Technical reference: every pin, register and address with its source and confidence
+os/             Starnet OS: one static ARM program that is the whole system (C, libc only)
+sandbox/        Starnet OS on an emulated ARM board on Windows, the phone drawn in a browser, and tests
+kernel/         The Mozart kernel: build machine, patches, drivers, loader and ROM tools
+  src/            Overlay on the Leo Revival Project's Linux tree: device trees, drivers, config
+  patches/        Changes to upstream Linux files and to the qemu-hd2 emulator
+  vm/             Scripts run inside the build machine (Alpine Linux in QEMU)
+  moz/, tilt/     Emulator stand-ins for the Mozart's charger, battery, WiFi pins and tilt sensor
+tools/windows/  USB driver installer for the phone, using Windows Update
+docs/images/    Photos and screenshots
+```
+
+## Not included
+
+- **ROM files or anything extracted from them**: HTC's ROMs, the WiFi firmware (`rtecdc1.bin`), its board settings (`nvram.txt`) and disassembly of HTC's drivers are not redistributable. [GUIDE.md](GUIDE.md) explains where to get each and how to extract what is needed from your own ROM with the tools here.
+- **Unlock tools.** The DFT RSPL and HSPL tool belongs to the Dark Forces Team; the guide links to their XDA thread.
+- **Built kernels or NBH files.** Build your own. A built image can contain a WiFi network's key.
+- **The Starnet server.** Starnet OS displays what a home server (the "station") sends it. That server is not part of this project; `sandbox/standin.mjs` implements the same plain-text protocol with sample data, so everything here runs on its own. The protocol is documented in [AGENTS.md](AGENTS.md), "The station protocol".
+
+## Building
+
+On Windows with Node 24, QEMU and Zig. The kernel is built inside an Alpine Linux virtual machine run by QEMU with the Windows hypervisor, so WSL is not needed. Full instructions and every download: [GUIDE.md](GUIDE.md), step 6.
+
+```
+node sandbox/build.mjs                 build Starnet OS for the sandbox
+node sandbox/sandbox.mjs --open        run the phone in a browser at http://localhost:8961
+node kernel/kbuild.mjs setup           set up the build machine (once)
+node kernel/kbuild.mjs kernel          build the Mozart kernel with Starnet OS inside
 node kernel/kbuild.mjs hd2             boot it in qemu-hd2, two ways
 node kernel/kbuild.mjs moz             boot it with stand-ins for the Mozart's charger, battery and WiFi pins
 ```
 
-## Standing on
+## Credits
 
-- [HTC-Leo-Revival-Project/linux](https://github.com/HTC-Leo-Revival-Project/linux): the close-to-mainline kernel for the HD2 (the Mozart's sister phone) that ours is made from.
-- [HTC-Leo-Revival-Project/qemu-hd2](https://github.com/HTC-Leo-Revival-Project/qemu-hd2): an emulator of the HD2. Its own README says it was written wholly by an AI and not reviewed; it is our test bench all the same.
-- [HTC-Leo-Revival-Project/HtcLeoPkg](https://github.com/HTC-Leo-Revival-Project/HtcLeoPkg) and [HTC-HD7-Internals](https://github.com/HTC-Leo-Revival-Project/HTC-HD7-Internals): how a payload is started in place of Windows on the HD7, and its wiring.
-- The Dark Forces Team (Cotulla and others) for RSPL and HSPL in 2011, still working in 2026.
+- [HTC-Leo-Revival-Project/linux](https://github.com/HTC-Leo-Revival-Project/linux): the close-to-mainline kernel for the HTC HD2, the Mozart's sister phone, on which this kernel is based.
+- [HTC-Leo-Revival-Project/qemu-hd2](https://github.com/HTC-Leo-Revival-Project/qemu-hd2): the HD2 emulator used as the test bench. Its README notes it was written entirely by an AI and is unreviewed.
+- [HTC-Leo-Revival-Project/HtcLeoPkg](https://github.com/HTC-Leo-Revival-Project/HtcLeoPkg) and [HTC-HD7-Internals](https://github.com/HTC-Leo-Revival-Project/HTC-HD7-Internals): how a payload is started in place of Windows on the HD7, and that phone's wiring.
+- The Dark Forces Team (Cotulla and others), for RSPL and HSPL (2011).
 
 ## Licences
 
-- `kernel/src/drivers/`, `kernel/patches/` and the kernel config: **GPL-2.0**, as the Linux code they join. The brcmfmac patch changes files Broadcom licensed **ISC**, and keeps that.
-- The device trees in `kernel/src/arch/arm/boot/dts/`: **BSD-3-Clause**, as the trees they include.
-- The qemu-hd2 patches in `kernel/patches/`, `kernel/moz/` and `kernel/tilt/`: **GPL-2.0**, as QEMU.
+- `kernel/src/drivers/`, `kernel/patches/` and the kernel config: **GPL-2.0**, as the Linux code they extend. The brcmfmac patch modifies files Broadcom licensed **ISC**, and keeps that licence.
+- Device trees in `kernel/src/arch/arm/boot/dts/`: **BSD-3-Clause**, as the trees they include.
+- qemu-hd2 patches in `kernel/patches/`, `kernel/moz/` and `kernel/tilt/`: **GPL-2.0**, as QEMU.
 - Everything else (Starnet OS, the sandbox, the build scripts and ROM tools): **MIT**, see [LICENSE](LICENSE).
 
-The details are in [LICENSING.md](LICENSING.md).
+Details in [LICENSING.md](LICENSING.md).
 
-## Help wanted
+## Contributing
 
-If you have a Mozart, an HD7 or another first-generation HTC Windows Phone, or you know these chips, the open questions are in [AGENTS.md](AGENTS.md), "Open work". The biggest: whether the Mozart's radio side answers Linux's clock requests (proc_comm) at all, its touch chip's pins, and sound.
+Owners of a Mozart, an HD7 or another first-generation HTC Windows Phone, and anyone who knows the QSD8250, can help with the open questions in [AGENTS.md](AGENTS.md), "Open work". The most important: whether the Mozart's radio processor answers Linux's clock requests (proc_comm), the touch controller's pins, and audio. Issues and pull requests are welcome.
