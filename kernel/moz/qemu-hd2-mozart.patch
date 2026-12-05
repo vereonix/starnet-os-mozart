@@ -1,0 +1,491 @@
+Starnet's test-only patch to qemu-hd2 (4 Dec 2026): stand-ins for what the HTC 7 Mozart has and the HD2 has not,
+so the Mozart's WiFi pins, charger driver (drivers/starnet/tps65200-charger.c) and battery driver
+(drivers/starnet/dex-battery.c) can be run before the phone. Switched on with -M htcleo,mozart=on; off, the
+emulator is as it was.
+  WiFi      the BCM4329's power on GPIO 127 and its interrupt on GPIO 37 (the HD2's are 129 and 152; the Bluetooth
+            line the HD2 has on 37 moves to 92, the Mozart's)
+  charger   a TI TPS65200 at I2C 0x6A, registers and reset values from TI's datasheet (SLVSA48A): it charges the
+            emulator's cell while CONTROL's CH_EN is 10 or 11 and a cable is in, at the lower of CONFIG_B's input
+            limit and CONFIG_A's charge current; says "bad adaptor" and switches itself off when asked to charge
+            with no cable; CHSTAT in STATUS_A; "done" at a full cell when TERM_EN is set; INT1 to INT3 clear when
+            read; CONFIG_D only as the first register written. Its 32 minute watchdog is not modelled. The HD2's two
+            charger pins (22, 16) then do nothing. Every register write is logged (htcleo-tps65200: reg ...)
+  battery   HTC's DEX link in the shared memory at 0xEFE00, rung with A2M interrupt 4: command 0x8A answered with
+            five ADC values scaled as the Mozart's battery.dll undoes them, the voltage by its own table for the
+            cell's level; any other command refused. qom-set /machine battery-temp-raw sets the thermistor's value
+And, on its own switch (-M htcleo,pcom=notready or pcom=noanswer, with or without mozart=on): a radio side that does
+not speak proc_comm, as the Mozart's may not. notready: its status word (shared memory + 0x14) never says ready.
+noanswer: it says ready and then answers no command (the doorbell, A2M 6, rings nobody). For the kernel's time limit
+on proc_comm (patches/msm-proc_comm-timeout.patch) and the marks on the bootloader's screen; the test is vm/dark-in.sh.
+These are models of what the Mozart's ROM and TI's datasheet say, not the phone.
+Applied only to a copy of the emulator by vm/moz-in.sh, never to /src/qemu-hd2.
+
+diff -u -r a/src/qemu/hw/arm/htcleo/htcleo.c b/src/qemu/hw/arm/htcleo/htcleo.c
+--- a/src/qemu/hw/arm/htcleo/htcleo.c	2026-12-04 19:03:07.144416600 +0000
++++ b/src/qemu/hw/arm/htcleo/htcleo.c	2026-12-04 23:39:49.411555200 +0000
+@@ -18,6 +18,7 @@
+ #include "qemu/osdep.h"
+ #include "qemu/units.h"
+ #include "qemu/log.h"
++#include "qemu/bswap.h"
+ #include "qemu/error-report.h"
+ #include "qemu/timer.h"
+ #include "qapi/error.h"
+@@ -97,6 +98,22 @@
+     DeviceState *wifi;
+     DeviceState *adm, *bt;
+     I2CSlave *gauge;
++    /*
++     * Starnet's stand-ins for the HTC 7 Mozart (mozart=on, 4 Dec 2026): the
++     * WiFi chip's power on GPIO 127 and its interrupt on GPIO 37 (the
++     * Bluetooth line that was there moves to 92, the Mozart's), the charger a
++     * TPS65200 on the I2C bus in place of the HD2's two charger pins, and the
++     * battery's readings from the radio side over HTC's DEX link.
++     */
++    bool mozart;
++    /*
++     * pcom=notready or pcom=noanswer: a radio side that does not speak
++     * proc_comm, as the Mozart's may not.  notready: its status word never
++     * says ready.  noanswer: it says ready and then answers no command.
++     */
++    int pcom;                   /* 0 answers, 1 notready, 2 noanswer */
++    I2CSlave *tps;
++    uint32_t batt_temp_raw;     /* the thermistor's ADC value, 2048 is 25 C */
+     int cable;                  /* CABLE_NONE / CABLE_USB / CABLE_AC */
+     bool keys[HD2_NKEYS];
+     QemuInputHandlerState *kbd;
+@@ -204,14 +221,73 @@
+ {
+     HtcleoMachineState *s = opaque;
+ 
+-    msm_gpio_set_input(s->gpio, HTCLEO_GPIO_WIFI_IRQ, level);
++    msm_gpio_set_input(s->gpio, s->mozart ? 37 : HTCLEO_GPIO_WIFI_IRQ, level);
+ }
+ 
+ static void htcleo_bt_host_wake(void *opaque, int n, int level)
+ {
+     HtcleoMachineState *s = opaque;
+ 
+-    msm_gpio_set_input(s->gpio, HTCLEO_GPIO_BT_HOST_WAKE, level);
++    msm_gpio_set_input(s->gpio, s->mozart ? 92 : HTCLEO_GPIO_BT_HOST_WAKE,
++                       level);
++}
++
++/*
++ * The Mozart's battery readings (mozart=on): HTC's DEX link, a block in the
++ * shared memory at 0xEFE00 (command +0x00, status +0x04, serial +0x08, its
++ * copy when answered +0x0C), rung with A2M interrupt 4.  Command 0x8A puts
++ * five ADC values at +0x10: ID, temperature, voltage, current, one more.
++ * The scaling is the one the Mozart's battery.dll undoes: millivolts * VREF
++ * / 1340 with VREF (1250) at 0xEF2E0, and 2816 + milliamps / 1.0254.  The
++ * voltage is its own table's for the cell's level plus 0.15 ohm of the
++ * current.  Anything else is refused (status bit 0x200).
++ */
++#define DEX_BASE    (MSM_SHARED_RAM_PHYS + 0xEFE00)
++#define DEX_VREF    (MSM_SHARED_RAM_PHYS + 0xEF2E0)
++
++static int htcleo_dex_ocv(int pct)
++{
++    static const int mv[11] = { 3400, 3581, 3675, 3719, 3743, 3764, 3795,
++                                3845, 3907, 3974, 4055 };
++    int i = MIN(9, MAX(0, pct) / 10);
++
++    return mv[i] + (mv[i + 1] - mv[i]) * (MIN(100, MAX(0, pct)) - i * 10) / 10;
++}
++
++static void htcleo_dex_ring(void *opaque, int n, int level)
++{
++    HtcleoMachineState *s = opaque;
++    uint8_t *ram = memory_region_get_ram_ptr(MACHINE(s)->ram);
++    uint8_t *dex = ram + DEX_BASE;
++    uint32_t cmd, serial;
++
++    if (!level) {
++        return;
++    }
++    cmd = ldl_le_p(dex);
++    serial = ldl_le_p(dex + 0x08);
++    if (serial == ldl_le_p(dex + 0x0C)) {
++        return;
++    }
++    if ((cmd & 0xFF) == 0x8A && s->gauge) {
++        int pct, mA, mv;
++
++        htcleo_battery_get(s->gauge, &pct, &mA);
++        mv = htcleo_dex_ocv(pct) + mA * 150 / 1000;
++        stw_le_p(dex + 0x10, 1000);
++        stw_le_p(dex + 0x12, s->batt_temp_raw);
++        stw_le_p(dex + 0x14, mv * 1250 / 1340);
++        stw_le_p(dex + 0x16, 2816 + mA * 10000 / 10254);
++        stw_le_p(dex + 0x18, 0);
++        stl_le_p(dex + 0x04, cmd & 0xFF);
++        qemu_log("htcleo-dex: cmd 0x8a serial %u: %d%%, %d mV, %d mA\n",
++                 serial, pct, mv, mA);
++    } else {
++        stl_le_p(dex + 0x04, (cmd & 0xFF) | 0x200);
++        qemu_log("htcleo-dex: cmd 0x%02x serial %u refused\n", cmd & 0xFF,
++                 serial);
++    }
++    stl_le_p(dex + 0x0C, serial);
+ }
+ 
+ static void htcleo_fm_audio(void *opaque, int16_t *buf, int frames)
+@@ -243,6 +319,13 @@
+     if (!s->gauge) {
+         return;
+     }
++    if (s->mozart) {
++        /* the Mozart's charger is the TPS65200, not these two pins */
++        if (s->tps) {
++            htcleo_tps65200_set_cable(s->tps, s->cable);
++        }
++        return;
++    }
+     if (s->cable != CABLE_NONE &&
+         msm_gpio_get_output(s->gpio, HTCLEO_GPIO_BATTERY_CHARGER_ENABLE) == 0) {
+         bool fast = msm_gpio_get_output(s->gpio,
+@@ -267,15 +350,16 @@
+ static void htcleo_gpio_out(void *opaque, int pin, int level)
+ {
+     HtcleoMachineState *s = opaque;
++    int wifi_en = s->mozart ? 127 : HTCLEO_GPIO_WIFI_SHUTDOWN_N;
+ 
+     if (pin == -1 || pin == kp_cols[0] || pin == kp_cols[1] ||
+         pin == kp_cols[2]) {
+         htcleo_update_keys(s);
+     }
+-    if ((pin == HTCLEO_GPIO_WIFI_SHUTDOWN_N || pin == -1) && s->wifi) {
++    if ((pin == wifi_en || pin == -1) && s->wifi) {
+         /* configured as an output by the modem (TLMM), so use the latch */
+         bcm4329_set_power(s->wifi, msm_gpio_get_output_latch(s->gpio,
+-                                         HTCLEO_GPIO_WIFI_SHUTDOWN_N) == 1);
++                                                             wifi_en) == 1);
+     }
+     if ((pin == HTCLEO_GPIO_BT_SHUTDOWN_N || pin == HTCLEO_GPIO_BT_RESET_N ||
+          pin == -1) && s->bt) {
+@@ -592,6 +676,18 @@
+         /* AMSS has been running since power-on and owns shared memory */
+         msm_modem_boot(MSM_MODEM(s->modem));
+     }
++    if (s->mozart) {
++        uint8_t *ram = memory_region_get_ram_ptr(machine->ram);
++
++        memset(ram + DEX_BASE, 0, 0x40);
++        stl_le_p(ram + DEX_VREF, 1250);
++    }
++    if (s->pcom == 1) {
++        /* proc_comm's "modem status" word (shared memory + 0x14): not ready */
++        uint8_t *ram = memory_region_get_ram_ptr(machine->ram);
++
++        stl_le_p(ram + MSM_SHARED_RAM_PHYS + 0x14, 0);
++    }
+     htcleo_set_vbus(s, true);
+ 
+     if (s->fw_data) {
+@@ -929,6 +1025,16 @@
+             }
+             continue;
+         }
++        if (s->pcom && i == 6) {
++            /* proc_comm's doorbell rings nobody */
++            continue;
++        }
++        if (s->mozart && i == 4) {
++            /* the Mozart's DEX link rings on A2M 4 */
++            qdev_connect_gpio_out_named(s->csr, "a2m", i,
++                    qemu_allocate_irq(htcleo_dex_ring, s, 0));
++            continue;
++        }
+         qdev_connect_gpio_out_named(s->csr, "a2m", i,
+                                     qdev_get_gpio_in_named(s->modem, "a2m", i));
+     }
+@@ -1214,6 +1320,14 @@
+         s->gauge = i2c_slave_create_simple(bus, TYPE_HTCLEO_GAUGE, 0x26);
+         object_property_add_alias(OBJECT(machine), "battery-capacity",
+                                   OBJECT(s->gauge), "capacity");
++        if (s->mozart) {
++            s->tps = i2c_slave_create_simple(bus, TYPE_HTCLEO_TPS65200, 0x6A);
++            htcleo_tps65200_link(s->tps, s->gauge);
++            s->batt_temp_raw = 2048;
++            object_property_add_uint32_ptr(OBJECT(machine), "battery-temp-raw",
++                                           &s->batt_temp_raw,
++                                           OBJ_PROP_FLAG_READWRITE);
++        }
+         dev = DEVICE(i2c_slave_create_simple(bus, TYPE_HTCLEO_AKM, 0x1C));
+         qdev_connect_gpio_out_named(dev, "irq", 0,
+                                     qemu_allocate_irq(htcleo_akm_irq, s, 0));
+@@ -1319,6 +1433,34 @@
+     return HTCLEO_MACHINE(obj)->modem_trace;
+ }
+ 
++static const char *const pcom_names[] = { "answers", "notready", "noanswer" };
++
++static char *htcleo_get_pcom(Object *obj, Error **errp)
++{
++    return g_strdup(pcom_names[HTCLEO_MACHINE(obj)->pcom]);
++}
++
++static void htcleo_set_pcom(Object *obj, const char *v, Error **errp)
++{
++    for (int i = 0; i < ARRAY_SIZE(pcom_names); i++) {
++        if (!strcmp(v, pcom_names[i])) {
++            HTCLEO_MACHINE(obj)->pcom = i;
++            return;
++        }
++    }
++    error_setg(errp, "pcom must be answers, notready or noanswer");
++}
++
++static bool htcleo_get_mozart(Object *obj, Error **errp)
++{
++    return HTCLEO_MACHINE(obj)->mozart;
++}
++
++static void htcleo_set_mozart(Object *obj, bool v, Error **errp)
++{
++    HTCLEO_MACHINE(obj)->mozart = v;
++}
++
+ static void htcleo_set_modem_trace(Object *obj, bool v, Error **errp)
+ {
+     HTCLEO_MACHINE(obj)->modem_trace = v;
+@@ -1402,6 +1544,18 @@
+                               htcleo_set_panel, NULL, NULL);
+     object_class_property_set_description(oc, "panel",
+                                           "LCD panel fitted: sharp or auo");
++    object_class_property_add_str(oc, "pcom", htcleo_get_pcom,
++                                  htcleo_set_pcom);
++    object_class_property_set_description(oc, "pcom",
++        "Starnet's stand-in for a radio side that does not speak proc_comm: "
++        "answers (default), notready (never says ready) or noanswer (says "
++        "ready, answers no command)");
++    object_class_property_add_bool(oc, "mozart", htcleo_get_mozart,
++                                   htcleo_set_mozart);
++    object_class_property_set_description(oc, "mozart",
++        "Starnet's stand-ins for the HTC 7 Mozart: WiFi power on GPIO 127 and "
++        "its interrupt on GPIO 37, a TPS65200 charger at I2C 0x6A, the battery "
++        "read over HTC's DEX link (A2M 4)");
+     object_class_property_add_str(oc, "cable", htcleo_get_cable,
+                                   htcleo_set_cable);
+     object_class_property_set_description(oc, "cable",
+diff -u -r a/src/qemu/hw/arm/htcleo/htcleo_i2cdev.c b/src/qemu/hw/arm/htcleo/htcleo_i2cdev.c
+--- a/src/qemu/hw/arm/htcleo/htcleo_i2cdev.c	2026-12-04 19:03:07.178401400 +0000
++++ b/src/qemu/hw/arm/htcleo/htcleo_i2cdev.c	2026-12-04 19:04:16.243801100 +0000
+@@ -623,6 +623,185 @@
+     device_class_set_legacy_reset(DEVICE_CLASS(oc), gauge_reset);
+ }
+ 
++void htcleo_battery_get(I2CSlave *dev, int *percent, int *mA)
++{
++    HtcleoGauge *s = HTCLEO_GAUGE(dev);
++
++    gauge_step(s);
++    *percent = gauge_percent(s);
++    *mA = s->current_mA;
++}
++
++/* ------------------------------------------------------------------ */
++/* TI TPS65200 charger: Starnet's stand-in for the HTC 7 Mozart's      */
++/* ------------------------------------------------------------------ */
++/*
++ * Registers and reset values from TI's datasheet (SLVSA48A).  Modelled: the
++ * charger on while CONTROL's CH_EN is 10 or 11 and a cable is in, at the
++ * lower of CONFIG_B's input limit and CONFIG_A's charge current (a USB port
++ * gives no more than 500 mA); asked to charge with no cable it says "bad
++ * adaptor" (INT2 bit 6) and switches itself off; STATUS_A's CHSTAT; the
++ * INTx registers clear when read; CONFIG_D can only be the first register
++ * written.  Not modelled: its 32 minute watchdog, boost mode, the WLED
++ * driver.  Every write is logged.
++ */
++#define TPS_CONTROL     0x00
++#define TPS_CONFIG_A    0x01
++#define TPS_CONFIG_B    0x02
++#define TPS_CONFIG_C    0x03
++#define TPS_CONFIG_D    0x04
++#define TPS_STATUS_A    0x06
++#define TPS_INT1        0x08
++#define TPS_INT2        0x09
++#define TPS_INT3        0x0A
++#define TPS_NREGS       0x10
++
++OBJECT_DECLARE_SIMPLE_TYPE(HtcleoTps, HTCLEO_TPS65200)
++
++struct HtcleoTps {
++    I2CSlave parent_obj;
++    I2CSlave *gauge;
++    uint8_t regs[TPS_NREGS];
++    uint8_t ptr;
++    bool have_ptr;
++    bool written;               /* a register has been written since reset */
++    int cable;
++    int giving;                 /* mA last handed to the cell, -1 for none yet */
++    bool done;                  /* the charge ended; not yet time for another */
++};
++
++static void tps_update(HtcleoTps *s)
++{
++    static const int iin[] = { 100, 500, 975, 1550 };
++    int ch = s->regs[TPS_CONTROL] & 3, stat = 0, mA = 0, pct = 0, cur = 0;
++
++    if (s->gauge) {
++        htcleo_battery_get(s->gauge, &pct, &cur);
++    }
++    if (ch == 2 || ch == 3) {
++        if (!s->cable) {
++            s->regs[TPS_INT2] |= 0x40;          /* CHBADI: bad adaptor */
++            s->regs[TPS_CONTROL] &= ~3;
++            s->done = false;
++        } else if ((s->regs[TPS_CONFIG_C] & 0x10) &&
++                   (pct >= 100 || (s->done && pct >= 97))) {
++            /* TERM_EN: charge done, until the cell has dropped a little */
++            stat = 2;
++            if (!s->done) {
++                s->regs[TPS_INT2] |= 0x10;
++            }
++            s->done = true;
++        } else {
++            s->done = false;
++            int ichg = 550 + ((s->regs[TPS_CONFIG_A] >> 3) & 15) * 100;
++
++            mA = MIN(iin[s->regs[TPS_CONFIG_B] >> 6], ichg);
++            if (s->regs[TPS_CONFIG_C] & 0x08) {
++                mA = MIN(mA, 150);              /* LOW_CHG */
++            }
++            if (s->cable == 1) {
++                mA = MIN(mA, 500);
++            }
++            stat = 1;
++        }
++    } else {
++        s->done = false;
++    }
++    s->regs[TPS_STATUS_A] = (s->regs[TPS_STATUS_A] & ~0x1C) | stat << 2;
++    if (s->gauge && mA != s->giving) {
++        s->giving = mA;
++        htcleo_battery_set_charge(s->gauge, mA);
++        qemu_log("htcleo-tps65200: charging at %d mA (cable %d)\n", mA, s->cable);
++    }
++}
++
++void htcleo_tps65200_link(I2CSlave *dev, I2CSlave *gauge)
++{
++    HTCLEO_TPS65200(dev)->gauge = gauge;
++}
++
++void htcleo_tps65200_set_cable(I2CSlave *dev, int cable)
++{
++    HtcleoTps *s = HTCLEO_TPS65200(dev);
++
++    s->cable = cable;
++    tps_update(s);
++}
++
++static int tps_event(I2CSlave *i2c, enum i2c_event ev)
++{
++    HtcleoTps *s = HTCLEO_TPS65200(i2c);
++
++    if (ev == I2C_START_SEND) {
++        s->have_ptr = false;
++    } else if (ev == I2C_START_RECV) {
++        tps_update(s);
++    }
++    return 0;
++}
++
++static int tps_send(I2CSlave *i2c, uint8_t data)
++{
++    HtcleoTps *s = HTCLEO_TPS65200(i2c);
++    uint8_t reg;
++
++    if (!s->have_ptr) {
++        s->ptr = data;
++        s->have_ptr = true;
++        return 0;
++    }
++    reg = s->ptr++ & (TPS_NREGS - 1);
++    if (reg == TPS_CONFIG_D && s->written) {
++        qemu_log("htcleo-tps65200: reg 0x04 = 0x%02x REFUSED, not the first "
++                 "write\n", data);
++        return 0;
++    }
++    s->written = true;
++    qemu_log("htcleo-tps65200: reg 0x%02x = 0x%02x\n", reg, data);
++    if (reg >= TPS_STATUS_A && reg <= TPS_INT3) {
++        return 0;                               /* read only */
++    }
++    s->regs[reg] = data;
++    tps_update(s);
++    return 0;
++}
++
++static uint8_t tps_recv(I2CSlave *i2c)
++{
++    HtcleoTps *s = HTCLEO_TPS65200(i2c);
++    uint8_t reg = s->ptr++ & (TPS_NREGS - 1), v = s->regs[reg];
++
++    if (reg >= TPS_INT1 && reg <= TPS_INT3) {
++        s->regs[reg] = 0;                       /* cleared by the read */
++    }
++    return v;
++}
++
++static void tps_reset(DeviceState *dev)
++{
++    HtcleoTps *s = HTCLEO_TPS65200(dev);
++    static const uint8_t init[TPS_NREGS] = {
++        0x0A, 0x01, 0x19, 0x8A, 0x40, 0x1F, 0x40, 0x01,
++        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00,
++    };
++
++    memcpy(s->regs, init, sizeof(init));
++    s->written = false;
++    s->giving = -1;
++    s->done = false;
++    tps_update(s);
++}
++
++static void tps_class_init(ObjectClass *oc, const void *data)
++{
++    I2CSlaveClass *k = I2C_SLAVE_CLASS(oc);
++
++    k->event = tps_event;
++    k->send = tps_send;
++    k->recv = tps_recv;
++    device_class_set_legacy_reset(DEVICE_CLASS(oc), tps_reset);
++}
++
+ /* ------------------------------------------------------------------ */
+ /* AKM8973 compass                                                     */
+ /* ------------------------------------------------------------------ */
+@@ -753,6 +932,11 @@
+         .instance_init = gauge_init,
+         .class_init = gauge_class_init,
+     }, {
++        .name = TYPE_HTCLEO_TPS65200,
++        .parent = TYPE_I2C_SLAVE,
++        .instance_size = sizeof(HtcleoTps),
++        .class_init = tps_class_init,
++    }, {
+         .name = TYPE_HTCLEO_AKM,
+         .parent = TYPE_I2C_SLAVE,
+         .instance_size = sizeof(HtcleoAkm),
+diff -u -r a/src/qemu/hw/arm/htcleo/htcleo_i2cdev.h b/src/qemu/hw/arm/htcleo/htcleo_i2cdev.h
+--- a/src/qemu/hw/arm/htcleo/htcleo_i2cdev.h	2026-12-04 19:03:07.126209200 +0000
++++ b/src/qemu/hw/arm/htcleo/htcleo_i2cdev.h	2026-12-04 19:03:34.945381300 +0000
+@@ -15,6 +15,16 @@
+ void htcleo_ts_set_power(I2CSlave *ts, bool on);
+ /* the current the charger can push into the battery, 0 for none */
+ void htcleo_battery_set_charge(I2CSlave *gauge, int mA);
++/*
++ * Starnet's stand-ins for the HTC 7 Mozart (4 Dec 2026): the cell's state for
++ * the radio side's battery readings, and the Mozart's charger chip, a TI
++ * TPS65200 at 0x6A, which charges that cell as its registers say.
++ */
++#define TYPE_HTCLEO_TPS65200 "htcleo-tps65200"
++void htcleo_battery_get(I2CSlave *gauge, int *percent, int *mA);
++void htcleo_tps65200_link(I2CSlave *tps, I2CSlave *gauge);
++/* 0 no cable, 1 a USB port, 2 a wall charger */
++void htcleo_tps65200_set_cable(I2CSlave *tps, int cable);
+ /* x, y in controller units (6..576, 6..952) */
+ void htcleo_ts_touch(I2CSlave *ts, bool down, int x, int y);
+ 

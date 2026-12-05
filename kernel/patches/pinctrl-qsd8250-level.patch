@@ -1,0 +1,58 @@
+Starnet (3 Dec 2026): level interrupts for the Leo kernel's QSD8250 pin driver, and its both-edges trick kept to
+both-edges interrupts. The hardware has levels (INT_EDGE's bit clear, INT_POS for high or low, as mach-msm's gpio.c
+set them for HTC's own kernels), and brcmfmac's out-of-band WiFi interrupt needs one: the chip holds its pin while
+it has anything to be read. And the hardware has no both-edges mode, so the driver turns a pin's polarity after
+each interrupt to face the next change; it did so for every interrupt, which turned a level-high or a single-edge
+one round after its first, so the next never came (seen in qemu-hd2: the WiFi chip's first answer read, the next
+waited for ever). The keys, both edges, are as before. Applies after pinctrl-qsd8250-bank6.patch. Applied by
+kernel/vm/kernel-in.sh.
+
+diff -u a/drivers/pinctrl/qcom/pinctrl-qsd8250.c b/drivers/pinctrl/qcom/pinctrl-qsd8250.c
+--- a/drivers/pinctrl/qcom/pinctrl-qsd8250.c	2026-12-03 16:40:13.810729400 +0000
++++ b/drivers/pinctrl/qcom/pinctrl-qsd8250.c	2026-12-03 18:10:54.358329700 +0000
+@@ -351,7 +351,11 @@
+ 
+ 	clr = bank_reg(pc, b, b->io_region, b->int_clear_off);
+ 	writel(bit, clr);
+-	qsd8250_update_both_edge_detect(pc, b, bit);
++	/* Starnet (3 Dec 2026): the hardware has no both-edges mode, so the polarity is turned to face the next
++	 * change, but only for a both-edges interrupt (the keys): done for every one, it turned a level-high or a
++	 * single-edge interrupt round after its first, and the next never came (the WiFi chip's, in qemu-hd2) */
++	if (irqd_get_trigger_type(d) == IRQ_TYPE_EDGE_BOTH)
++		qsd8250_update_both_edge_detect(pc, b, bit);
+ }
+ 
+ static int qsd8250_irq_set_type(struct irq_data *d, unsigned int type)
+@@ -366,12 +370,29 @@
+ 	if (!b)
+ 		return -EINVAL;
+ 
+-	if (type & IRQ_TYPE_LEVEL_MASK)
+-		return -EINVAL;
+-
+ 	edge = bank_reg(pc, b, b->io_region, b->int_edge_off);
+ 	pos  = bank_reg(pc, b, b->io_region, b->int_pos_off);
+ 
++	/*
++	 * Starnet (3 Dec 2026): a level, high or low. The hardware has it (INT_EDGE's bit clear, INT_POS the
++	 * polarity, as mach-msm's gpio.c set it for HTC's kernels), and brcmfmac's out-of-band WiFi interrupt
++	 * needs it: the chip holds its pin until the driver has read everything, and with edges only the second
++	 * answer came while the pin was still asserted, so no edge, and the driver waited for ever.
++	 */
++	if (type & IRQ_TYPE_LEVEL_MASK) {
++		raw_spin_lock_irqsave(&pc->lock, flags);
++		writel(readl(edge) & ~bit, edge);
++		p = readl(pos);
++		if (type == IRQ_TYPE_LEVEL_HIGH)
++			p |= bit;
++		else
++			p &= ~bit;
++		writel(p, pos);
++		raw_spin_unlock_irqrestore(&pc->lock, flags);
++		irq_set_handler_locked(d, handle_level_irq);
++		return 0;
++	}
++
+ 	raw_spin_lock_irqsave(&pc->lock, flags);
+ 	e = readl(edge) | bit;
+ 	writel(e, edge);

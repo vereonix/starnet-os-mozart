@@ -1,0 +1,77 @@
+// SPDX-License-Identifier: BSD-3-Clause
+/*
+ * Starnet's own on a QSD8250 phone started with no UEFI (2 Dec 2026). The kernel is started straight from the
+ * phone's bootloader (SPL) by Starnet's loader, kernel/shim.S, so all that UEFI would have filled in is
+ * written here: where the memory is, the screen the bootloader left lit, the kernel's log kept in RAM.
+ * The memory below must agree with the shim, which puts the kernel at 0x21000000.
+ */
+#include "qcom-qsd8250.dtsi"
+
+/ {
+	/* 0x20000000 up: where HtcLeoPkg's UEFI runs on the HD7, the Mozart's closest sibling. Stops short of
+	 * 0x2e744000, where Windows Phone keeps the HD7's screen. The Mozart's own map is not known. */
+	memory {
+		device_type = "memory";
+		reg = <0x20000000 0x0e700000>;
+	};
+
+	reserved-memory {
+		#address-cells = <1>;
+		#size-cells = <1>;
+		ranges;
+
+		/* the kernel's log, kept over a restart; also where qemu-hd2 reads the guest's log (its ram console) */
+		ramoops@2ffc0000 {
+			compatible = "ramoops";
+			reg = <0x2ffc0000 0x40000>;
+			console-size = <0x40000>;
+		};
+	};
+
+	/* the USB PHY's two supplies, always on, as on the HD2 */
+	v1p8_fixed: v1p8-fixed {
+		compatible = "regulator-fixed";
+		regulator-name = "usb-hs-v1p8";
+		regulator-min-microvolt = <1800000>;
+		regulator-max-microvolt = <1800000>;
+		regulator-always-on;
+	};
+	v3p3_fixed: v3p3-fixed {
+		compatible = "regulator-fixed";
+		regulator-name = "usb-hs-v3p3";
+		regulator-min-microvolt = <3300000>;
+		regulator-max-microvolt = <3300000>;
+		regulator-always-on;
+	};
+
+	/* the screen as the bootloader left it: drivers/starnet/qsd8250-bootfb.c reads the MDP and makes it /dev/fb0 */
+	display@aa200000 {
+		compatible = "starnet,qsd8250-bootfb";
+		reg = <0xaa200000 0x100000>;
+	};
+};
+
+&i2c0 {
+	status = "okay";
+	clocks = <&qsd8250_clk 0>;
+
+	/* the light: the HD2 family's one command (drivers/starnet/microp-led-ctrl.c), not the Nexus One's */
+	microp@66 {
+		led@1 {
+			compatible = "starnet,microp-led-ctrl";
+		};
+
+		/* the tilt sensor, read through the MicroP's own commands 0x73 to 0x7A (drivers/starnet/microp-gsensor.c,
+		 * 3 Dec): the Mozart's MicroP.dll lists them. 4 is a name on the MicroP's virtual bus, not a chip address */
+		gsensor: gsensor@4 {
+			compatible = "starnet,microp-gsensor";
+			reg = <4>;
+		};
+	};
+
+	/* the battery gauge, the HD2's DS2746 (drivers/starnet/ds2746-battery.c) */
+	battery@26 {
+		compatible = "starnet,ds2746";
+		reg = <0x26>;
+	};
+};

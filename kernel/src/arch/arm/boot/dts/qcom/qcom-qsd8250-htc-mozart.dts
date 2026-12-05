@@ -1,0 +1,239 @@
+// SPDX-License-Identifier: BSD-3-Clause
+/*
+ * HTC 7 Mozart (T8698, board PD67100) as the Starnet head (2 Dec 2026). Nobody has run Linux on a Mozart: this
+ * is made from the HD2's tree (the Leo Revival Project's), the HD7's wiring (HTC-HD7-Internals) and what the
+ * Mozart's own bootloader screen says (MicroP(LED) 0x07). Every number marked "HD7" or "HD2" is a guess for
+ * the Mozart until it is read off the phone. Notes: AGENTS.md.
+ */
+#include "qcom-qsd8250-starnet.dtsi"
+#include <dt-bindings/interrupt-controller/irq.h>
+
+/ {
+	model = "HTC 7 Mozart (Starnet)";
+	compatible = "htc,mozart", "qcom,qsd8250";
+	chassis-type = "handset";
+
+	aliases {
+		mmc0 = &sdcc2;		/* the card stays mmcblk0 with the WiFi on the first controller */
+		mmc1 = &sdcc1;
+	};
+
+	/* Windows keeps out of 0x27A00000 to 0x28000000 (4 Dec, the ROM's kernel: its RAM table maps 0x20000000 for
+	 * 122 MB and 0x28000000 for 104 MB, and its device table gives the 6 MB between to HTC's own shared blocks, at
+	 * 0xAE100000 and 0xAE000000). What reads them besides Windows is not known, so Linux keeps out too */
+	reserved-memory {
+		htc-shared@27a00000 {
+			reg = <0x27a00000 0x00600000>;
+		};
+
+		/* the kernel's log kept over a restart. The shared file has it at 0x2ffc0000, the HD2's place (where
+		 * qemu-hd2 reads it), but on the Mozart Windows' RAM ends at 0x2E800000 and what lies above is not known
+		 * to be free (the radio side's, perhaps): writing there could hurt. So here it is the last 256 KB of the
+		 * memory this tree gives Linux, which Windows uses as plain RAM (4 Dec) */
+		/delete-node/ ramoops@2ffc0000;
+		ramoops@2e6c0000 {
+			compatible = "ramoops";
+			reg = <0x2e6c0000 0x40000>;
+			console-size = <0x40000>;
+		};
+	};
+
+	/* the WiFi chip's power, WIFI_EN, GPIO 127, high for on (4 Dec, the ROM's SD driver msm7x00_sdhc.dll at
+	 * 0xef9ddc7c: "WIFI_EN output high", pin 127 set to 1, with 200 ms before and 120 ms after; 0xef9ddde0: low
+	 * for off). The HD2's is 129. Low (off) until the SD controller has powered the slot */
+	wifi_pwrseq: wifi-pwrseq {
+		compatible = "mmc-pwrseq-simple";
+		reset-gpios = <&gpio 127 GPIO_ACTIVE_LOW>;
+		post-power-on-delay-ms = <120>;
+		power-off-delay-us = <200000>;
+	};
+
+	/* the battery, read from the radio side over HTC's DEX link (4 Dec, drivers/starnet/dex-battery.c, from the
+	 * ROM's OEM_Misc.dll and battery.dll): the link's block in the shared memory, the ADC's reference there, and
+	 * the register that rings the radio side (its interrupt 4). 1300 mAh is the Mozart's battery */
+	battery@1efe00 {
+		compatible = "starnet,htc-dex-battery";
+		reg = <0x001efe00 0x40>, <0x001ef2e0 0x4>, <0xac100410 0x4>;
+		charge-full-design-microamp-hours = <1300000>;
+	};
+
+	chosen {
+		/* the console on the screen until Starnet OS takes it, and on USB as a serial port; the station on
+		 * the NAS; Starnet OS's two blocks in the hidden card's last MB */
+		/* starnet.report=1 (4 Dec): three small lines at the foot of Starnet OS's lock screen saying what the
+		 * charger, the battery and the radio side each answered, to photograph on the first start */
+		bootargs = "console=ttyGS0 console=tty0 rodata=off starnet.station=192.0.2.1:8098 starnet.store=/dev/mmcblk0:-1048576 starnet.report=1";
+	};
+
+	/* the side keys (low when pressed). The Mozart's own ROM (3 Dec): its key driver's five "direct keys" are
+	 * GPIO 42, 151, 152, 94, 41 (keybdpdd_htc.dll's table). 42, 94 and 41 are power and volume, as on the HD7;
+	 * 151 and 152 are the camera's two levels (the HD7's camera is 90, not on this list). Which of the two is the
+	 * half press is a guess. Back, Start and Search are touch keys, on the touch chip */
+	gpio-keys {
+		compatible = "gpio-keys";
+
+		power {
+			label = "Power";
+			linux,code = <KEY_POWER>;
+			gpios = <&gpio 42 GPIO_ACTIVE_LOW>;
+			wakeup-source;
+		};
+		volume-up {
+			label = "Volume up";
+			linux,code = <KEY_VOLUMEUP>;
+			gpios = <&gpio 94 GPIO_ACTIVE_LOW>;
+		};
+		volume-down {
+			label = "Volume down";
+			linux,code = <KEY_VOLUMEDOWN>;
+			gpios = <&gpio 41 GPIO_ACTIVE_LOW>;
+		};
+		camera-half {
+			label = "Camera, half press";
+			linux,code = <KEY_CAMERA_FOCUS>;
+			gpios = <&gpio 151 GPIO_ACTIVE_LOW>;
+		};
+		camera-full {
+			label = "Camera, full press";
+			linux,code = <KEY_CAMERA>;
+			gpios = <&gpio 152 GPIO_ACTIVE_LOW>;
+		};
+	};
+
+};
+
+/* the motor: GPIO 100 on the HD7 and the HD2 alike, the Leo kernel's gpio-vibrator, a rumble device Starnet OS finds */
+&vibrator {
+	enable-gpios = <&gpio 100 GPIO_ACTIVE_HIGH>;
+	status = "okay";
+};
+
+/* the tilt sensor's axes (3 Dec), read from the Mozart's own ROM: HtcSensorDrv.dll keeps the chip's X, Y, Z in their
+ * places, and accpdd_htc.dll hands Windows Phone X/1000, -Y/1000, Z/1000. Windows Phone reports gravity's way (upright
+ * Y -1, flat face up Z -1), Android and Starnet OS the opposite. So Android's X is the chip's -X, its Y the chip's Y,
+ * its Z the chip's -Z: the chip turned half round about the long axis, as one on the far side of the board would be.
+ * Not seen on the phone */
+&gsensor {
+	starnet,axes = <(-1) 2 (-3)>;
+};
+
+/* the same clocks as the HD2: they are the radio side's numbers for this chip, not the board's */
+&qsd8250_clk {
+	status = "okay";
+	qcom,clk-ids = <9 36 37 52 19 20 21 22 23 24 25 26 34 35>;
+};
+
+&qsd8250_vreg {
+	status = "okay";
+	gp6_sdcard: gp6 {
+		regulator-name = "gp6";
+		qcom,vreg-id = <23>;
+		regulator-min-microvolt = <2850000>;
+		regulator-max-microvolt = <2850000>;
+	};
+};
+
+/* the hidden card: Starnet OS keeps its settings in its last MB. The ROM's SD driver (msm7x00_sdhc.dll, 3 Dec)
+ * sets up the card's bus on GPIO 62 to 67 ("MOZART GPIO on") and the WiFi's on 51 to 56. The HD2's tree gives this
+ * controller 51 to 56, which are the WiFi's; here the card's pins are left as the bootloader set them (it reads
+ * the card: "SD SANDISK 7580MB" on its screen) */
+&sdcc2 {
+	status = "okay";
+	non-removable;
+	vmmc-supply = <&gp6_sdcard>;
+	clocks = <&qsd8250_clk 6>, <&qsd8250_clk 7>;
+};
+
+/* the charger (4 Dec): the Mozart has no battery gauge chip and no charger pin. Its ROM's battery.dll reads the
+ * battery from the radio side (the node above) and charges it by writing a TPS65200 at I2C 0xD4 (0x6A), which
+ * drivers/starnet/tps65200-charger.c now does. So the HD2's DS2746 node goes. 500 mA is what a USB port may be
+ * asked for; a wall charger may give 975 mA, set by hand in /sys/class/power_supply/tps65200/input_current_limit */
+&i2c0 {
+	/delete-node/ battery@26;
+
+	charger@6a {
+		compatible = "starnet,tps65200";
+		reg = <0x6a>;
+		starnet,input-current-limit-microamp = <500000>;
+	};
+};
+
+&gpio {
+	/* the WiFi's SD bus as the ROM's "WLAN GPIO UP" sets it (msm7x00_sdhc.dll, 0xef9d8b7c on): function 1 on
+	 * each, 56 the clock with no pull, 55 and 51 to 54 (the command and data lines) pulled up. The drive strengths
+	 * are the HD2 tree's, the ROM's own field for them not being decoded */
+	sdcc1_default: sdcc1-default {
+		clk-pins {
+			pins = "gpio56";
+			function = "func1";
+			bias-disable;
+			drive-strength = <8>;
+		};
+		cmd-dat-pins {
+			pins = "gpio51", "gpio52", "gpio53", "gpio54", "gpio55";
+			function = "func1";
+			bias-pull-up;
+			drive-strength = <4>;
+		};
+	};
+
+	/* the WiFi's interrupt line, pulled down as the ROM leaves it when the chip is off ("WLAN GPIO DOWN",
+	 * 0xef9d8c9c: pin 37, an input, pull-down) */
+	wifi_irq_default: wifi-irq-default {
+		pins = "gpio37";
+		function = "gpio";
+		bias-pull-down;
+	};
+};
+
+/* WiFi (4 Dec): a BCM4329 rev B1 on the first SD controller (the ROM's SD driver: its slot 0, the registers at
+ * 0xA0300000, bus GPIO 51 to 56), brcmfmac with the Mozart's own firmware and NVRAM, as proved in qemu-hd2 on
+ * 3 Dec. Its two pins from the Mozart's own ROM:
+ *   power      GPIO 127, high for on (wifi_pwrseq above). No regulator is switched for this slot (the ROM's
+ *              sdcc_bsp_vdd_control does nothing for slot 0; for the card's it switches PMIC regulator 23)
+ *   interrupt  GPIO 37, the chip's own line, high while it has anything to be read: the ROM's WiFi driver
+ *              bcmsddhd.dll (0xee53f79c and 0xee5403d0) sets pin 37 an input with a rising edge interrupt and
+ *              enables it; its SD driver parks the same pin when WiFi is off; and nvram.txt says the chip drives
+ *              its line high (sd_gpval=1, sd_gpout=0, sd_oobonly=1). Linux takes it as a level, which brcmfmac
+ *              needs (3 Dec). The HD2's is 152
+ * Not seen on the phone */
+&sdcc1 {
+	status = "okay";
+	clocks = <&qsd8250_clk 4>, <&qsd8250_clk 5>;
+	vmmc-supply = <&v3p3_fixed>;
+	mmc-pwrseq = <&wifi_pwrseq>;
+	non-removable;
+	pinctrl-names = "default";
+	pinctrl-0 = <&sdcc1_default &wifi_irq_default>;
+	#address-cells = <1>;
+	#size-cells = <0>;
+
+	wifi@1 {
+		compatible = "brcm,bcm4329-fmac";
+		reg = <1>;
+		interrupts-extended = <&gpio 37 IRQ_TYPE_LEVEL_HIGH>;
+		interrupt-names = "host-wake";
+	};
+};
+
+&sdcc3 {
+	clocks = <&qsd8250_clk 8>, <&qsd8250_clk 9>;
+};
+
+&sdcc4 {
+	clocks = <&qsd8250_clk 10>, <&qsd8250_clk 11>;
+};
+
+&usb1 {
+	clocks = <&qsd8250_clk 1>, <&qsd8250_clk 2>;
+	clock-names = "core", "iface";
+
+	ulpi {
+		usb1_phy: phy@0 {
+			clocks = <&qsd8250_clk 4>, <&sleep_clk>;
+			clock-names = "ref", "sleep";
+			v1p8-supply = <&v1p8_fixed>;
+			v3p3-supply = <&v3p3_fixed>;
+		};
+	};
+};

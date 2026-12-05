@@ -1,0 +1,51 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><title>Starnet handset sandbox</title>
+<style>
+body{margin:0;background:#0a0e18;color:#ecf4ff;font:700 18px Consolas,monospace;display:flex;gap:64px;justify-content:center;padding:18px 18px 48px;min-height:100vh;box-sizing:border-box}
+#phone{position:relative;width:560px;padding:34px 30px 22px;box-sizing:border-box;background:linear-gradient(#33363c,#1b1d21);border-radius:44px;box-shadow:0 0 0 3px #565b64,0 22px 60px #000;height:max-content;margin-top:26px;transition:transform .5s}
+#phone.turned{transform:rotate(180deg)}
+#scr{width:480px;height:800px;display:block;margin:0 auto;background:#000;image-rendering:pixelated;touch-action:none;user-select:none;cursor:pointer}
+button{font:inherit;color:#ecf4ff;background:#2b3038;border:3px solid #565b64;cursor:pointer;touch-action:none;user-select:none}
+button.d{background:#0f8;color:#000;border-color:#fff}
+#lamp{position:absolute;left:44px;top:8px;width:22px;height:18px;border-radius:9px;background:#0c0d0f;border:2px solid #44484f}#lamp.r{background:#ff2a1e;box-shadow:0 0 26px 9px #ff2a1e}#lamp.g{background:#20ff62;box-shadow:0 0 26px 9px #20ff62}#lw{font-size:20px;color:#8ca0be}#lw.r{color:#ff5a50}#lw.g{color:#20ff62}
+#touch{display:flex;justify-content:space-between;width:480px;margin:14px auto 0}#touch button{width:150px;height:64px;border-radius:14px;font-size:20px}
+.side{position:absolute;border-radius:8px;font-size:14px;padding:0}
+#side{width:380px;padding-top:26px}h1{font-size:26px;margin:0 0 8px;color:#3ee0c8}h2{font-size:18px;color:#8ca0be;margin:22px 0 6px}
+#st{font-size:22px}#log{font-weight:400;font-size:15px;white-space:pre-wrap;background:#060a14;border:2px solid #344e78;padding:10px;height:330px;overflow:auto}
+p{font-weight:400;margin:6px 0}.live{color:#ff6060}
+</style>
+<div id="phone">
+ <button class="side" data-k="power" style="top:-30px;right:70px;width:110px;height:30px">POWER</button>
+ <button class="side" data-k="volup" style="left:-46px;top:150px;width:46px;height:90px">VOL<br>+</button>
+ <button class="side" data-k="voldown" style="left:-46px;top:246px;width:46px;height:90px">VOL<br>-</button>
+ <button class="side" data-k="half" style="right:-52px;top:600px;width:52px;height:60px">CAM<br>half</button>
+ <button class="side" data-k="camera" style="right:-52px;top:664px;width:52px;height:60px">CAM<br>full</button>
+ <div id="lamp" title="the light"></div>
+ <img id="scr" draggable="false" alt="the phone's screen">
+ <div id="touch"><button data-k="back">BACK</button><button data-k="start">START</button><button data-k="search">SEARCH</button></div>
+</div>
+<div id="side"><h1>STARNET HANDSET</h1><div id="st">starting</div><p id="who"></p><div id="lw">LIGHT: OFF</div><p>Sound is this PC's own speakers. The microphone is this PC's too, and only while the phone's is on.</p>
+<button id="boot" style="padding:12px 22px;display:none">SWITCH ON</button>
+<h2>Holding it</h2><button id="turn" style="padding:12px 22px">TURN IT ROUND</button><p>Holds the phone upside down, touch keys on top, and tells its pretend tilt sensor (there only with the pretend WiFi). AUTO-ROTATE and UPRIGHT are on the bar pulled down from the top.</p>
+<h2>Buttons</h2><p>SEARCH opens Odin. VOL is the volume, 0 is silent. START goes home. BACK goes back. POWER is the screen; hold it for switch off. CAM full opens the computers. Your keyboard types to Odin.</p>
+<h2>What the phone says</h2><div id="log"></div></div>
+<script>
+const $ = s => document.querySelector(s), post = (p, o) => fetch(p, { method: 'POST', body: JSON.stringify(o) }).catch(() => {});
+let chain = Promise.resolve(); const q = (p, o) => (chain = chain.then(() => post(p, o)));
+document.querySelectorAll('[data-k]').forEach(b => {
+  let d = 0; const on = e => { e.preventDefault(); if (!d) { d = 1; b.classList.add('d'); q('/key', { k: b.dataset.k, down: true }); } }, off = () => { if (d) { d = 0; b.classList.remove('d'); q('/key', { k: b.dataset.k, down: false }); } };
+  b.addEventListener('pointerdown', e => { b.setPointerCapture(e.pointerId); on(e); }); b.addEventListener('pointerup', off); b.addEventListener('pointercancel', off);
+});
+const S = $('#scr'); let dn = 0, lastMove = 0, turned = false;
+// where on the panel: with the phone turned round, the panel's top left is at the bottom right of the screen as seen
+const pos = e => { const r = S.getBoundingClientRect(), x = (e.clientX - r.left) * 480 / r.width, y = (e.clientY - r.top) * 800 / r.height; return turned ? { x: 479 - x, y: 799 - y } : { x, y }; };
+$('#turn').onclick = () => { turned = !turned; $('#phone').classList.toggle('turned', turned); $('#turn').textContent = turned ? 'TURN IT BACK' : 'TURN IT ROUND'; post('/air', { c: turned ? '2' : '0' }); };
+S.addEventListener('pointerdown', e => { e.preventDefault(); S.setPointerCapture(e.pointerId); dn = 1; q('/touch', { ...pos(e), down: true }); });
+S.addEventListener('pointermove', e => { if (dn && Date.now() - lastMove > 40) { lastMove = Date.now(); q('/touch', pos(e)); } });
+const up = e => { if (dn) { dn = 0; q('/touch', { ...pos(e), down: false }); } }; S.addEventListener('pointerup', up); S.addEventListener('pointercancel', up);
+const KEYS = { ' ': 'spc', Enter: 'ret', Backspace: 'backspace', '.': 'dot', ',': 'comma' };
+addEventListener('keydown', e => { if (e.ctrlKey || e.metaKey || e.altKey) return; const c = KEYS[e.key] || (/^[a-z0-9]$/i.test(e.key) ? e.key.toLowerCase() : null); if (c) { e.preventDefault(); q('/type', { c }); } });
+$('#boot').onclick = () => post('/boot', {});
+(async () => { for (;;) { try { const r = await fetch('/screen.png?' + Date.now()); if (r.ok) { const u = URL.createObjectURL(await r.blob()), old = S.src; S.src = u; if (old.startsWith('blob:')) setTimeout(() => URL.revokeObjectURL(old), 500); } else S.removeAttribute('src'); } catch {} await new Promise(r => setTimeout(r, 140)); } })();
+setInterval(async () => { try { const l = (await (await fetch('/lamps')).json()).now, c = l.red ? 'r' : l.green ? 'g' : ''; $('#lamp').className = c; $('#lw').className = c; $('#lw').textContent = 'LIGHT: ' + (l.red ? 'RED' : l.green ? 'GREEN' : 'OFF'); } catch {} }, 60);
+setInterval(async () => { try { const s = await (await fetch('/state')).json(); $('#st').textContent = (s.on ? 'ON' : 'OFF') + ', ' + s.mem + ' MB, buzzes ' + s.buzzes; $('#who').innerHTML = s.live ? '<b class="live">LIVE STATION: Odin is really asked</b>' : 'Stand-in station: nothing real is asked'; $('#who').innerHTML += s.wifi ? '<p><b>First: touch WIFI, then Starnet Test.<br>Its password: starnet123</b></p>' : ''; $('#boot').style.display = s.on ? 'none' : ''; const l = $('#log'); l.textContent = s.log.join('\n'); l.scrollTop = 1e6; } catch { $('#st').textContent = 'the sandbox has stopped'; } }, 700);
+</script></html>

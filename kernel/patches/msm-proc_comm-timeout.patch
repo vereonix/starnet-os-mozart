@@ -1,0 +1,169 @@
+Starnet's patch to the Leo kernel's link to the radio side (4 Dec 2026): proc_comm given a time limit.
+
+The Leo kernel asks the radio side for every clock and regulator by proc_comm and waited for ever, interrupts off,
+for it to be ready and then to answer. The HD2's radio always does. Nothing in the HTC 7 Mozart's own Windows speaks
+proc_comm (no trace of it in its ROM: it sets its clocks itself and talks to the radio side by DEX and RPC), so the
+Mozart's radio side may never answer, and the kernel would stop at its first clock, before the screen has a console.
+Vereonix, 4 Dec: "if the screen doesn't turn on, how can we know what happening and how to fix?"
+
+Now each wait ends after 2 s. The command that went unanswered is said once, loudly, and again at the end of the
+start; the kernel carries on with no clocks or regulators to ask for (the screen the bootloader left lit needs none).
+Never ready: looked at again, with no wait, at each later command. Ready but three commands in a row unanswered:
+nothing more is asked. /sys/module/msm_proc_comm/parameters/ holds silent, answered, unanswered, first_unanswered,
+which Starnet OS reads to say it on its lock screen. A radio side that answers is treated exactly as before.
+
+--- a/drivers/mfd/msm-proc_comm.c	2026-12-04 23:11:33.159808700 +0000
++++ b/drivers/mfd/msm-proc_comm.c	2026-12-04 23:11:33.461828200 +0000
+@@ -47,6 +47,28 @@
+ static DEFINE_SPINLOCK(proc_comm_lock);
+ static int msm_proc_comm_disable;
+ 
++/*
++ * Starnet (4 Dec 2026): the radio side is given a time limit.
++ *
++ * This file waited for ever, interrupts off, for the radio side to say it was ready and then to answer each
++ * command. On the HD2 it always does. Nothing in the HTC 7 Mozart's own Windows speaks proc_comm (it sets its clocks
++ * itself), so its radio side may never answer, and the kernel would then stop at its first clock, before the screen
++ * has a console: a dark screen with nothing to learn from. Now each wait ends after PCOM_WAIT_US, the command that
++ * went unanswered is said loudly once, and the kernel carries on: no clocks or regulators can then be asked for,
++ * but the screen the bootloader left lit needs none, so the log and Starnet OS can say what happened.
++ *   silent 1  the radio side never said it was ready; looked at again (with no wait) at each later command
++ *   silent 2  it said ready but left PCOM_GIVE_UP commands in a row unanswered: nothing more is asked of it
++ * /sys/module/msm_proc_comm/parameters/ has silent, answered, unanswered and first_unanswered, which Starnet OS reads.
++ */
++#define PCOM_WAIT_US	2000000
++#define PCOM_GIVE_UP	3
++static int pcom_silent, pcom_run;
++static unsigned int pcom_answered, pcom_unanswered, pcom_first_unanswered;
++module_param_named(silent, pcom_silent, int, 0444);
++module_param_named(answered, pcom_answered, uint, 0444);
++module_param_named(unanswered, pcom_unanswered, uint, 0444);
++module_param_named(first_unanswered, pcom_first_unanswered, uint, 0444);
++
+ struct msm_proc_comm_data {
+     void __iomem *shared_ram_base;
+     void __iomem *csr_base;
+@@ -72,6 +94,8 @@
+  */
+ static int proc_comm_wait_for(void __iomem *addr, unsigned value)
+ {
++    unsigned long waited = 0;
++
+     while (1) {
+         /* Barrier here prevents excessive spinning */
+         mb();
+@@ -82,6 +106,9 @@
+         //     return -EAGAIN;
+ 
+         udelay(5);
++        waited += 5;
++        if (waited >= PCOM_WAIT_US)
++            return -ETIMEDOUT;
+     }
+ }
+ 
+@@ -91,9 +118,10 @@
+ 
+     spin_lock_irqsave(&proc_comm_lock, flags);
+ 
+-again:
+-    if (proc_comm_wait_for(proc_comm_data->shared_ram_base + MDM_STATUS, PCOM_READY))
+-        goto again;
++    if (pcom_silent || proc_comm_wait_for(proc_comm_data->shared_ram_base + MDM_STATUS, PCOM_READY)) {
++        spin_unlock_irqrestore(&proc_comm_lock, flags);
++        return;
++    }
+ 
+     writel_relaxed(PCOM_RESET_MODEM, proc_comm_data->shared_ram_base + APP_COMMAND);
+     writel_relaxed(0, proc_comm_data->shared_ram_base + APP_DATA1);
+@@ -112,7 +140,7 @@
+ int msm_proc_comm(unsigned cmd, unsigned *data1, unsigned *data2)
+ {
+     unsigned long flags;
+-    int ret = -1;
++    int ret = -1, why = 0;
+ 
+     spin_lock_irqsave(&proc_comm_lock, flags);
+ 
+@@ -121,9 +149,20 @@
+         goto end;
+     }
+ 
+-again:
+-    if (proc_comm_wait_for(proc_comm_data->shared_ram_base + MDM_STATUS, PCOM_READY))
+-        goto again;
++    if (pcom_silent) {
++        /* never ready before: one look, no wait, in case it has come up since */
++        if (pcom_silent > 1 ||
++            readl_relaxed(proc_comm_data->shared_ram_base + MDM_STATUS) != PCOM_READY) {
++            ret = -ENODEV;
++            goto end;
++        }
++        pcom_silent = 0;
++    }
++
++    if (proc_comm_wait_for(proc_comm_data->shared_ram_base + MDM_STATUS, PCOM_READY)) {
++        why = 1;
++        goto unanswered;
++    }
+ 
+     writel_relaxed(cmd, proc_comm_data->shared_ram_base + APP_COMMAND);
+     writel_relaxed(data1 ? *data1 : 0, proc_comm_data->shared_ram_base + APP_DATA1);
+@@ -133,8 +172,12 @@
+     wmb();
+     notify_other_proc_comm();
+ 
+-    if (proc_comm_wait_for(proc_comm_data->shared_ram_base + APP_COMMAND, PCOM_CMD_DONE))
+-        goto again;
++    if (proc_comm_wait_for(proc_comm_data->shared_ram_base + APP_COMMAND, PCOM_CMD_DONE)) {
++        why = 2;
++        goto unanswered;
++    }
++    pcom_answered++;
++    pcom_run = 0;
+ 
+     if (readl_relaxed(proc_comm_data->shared_ram_base + APP_STATUS) == PCOM_CMD_SUCCESS) {
+         if (data1)
+@@ -164,7 +207,23 @@
+     /* Make sure the writes complete before returning */
+     wmb();
+     spin_unlock_irqrestore(&proc_comm_lock, flags);
++    if (why) {
++        pr_emerg("proc_comm: THE RADIO SIDE DID NOT ANSWER command 0x%x: %s after %d s\n", cmd,
++                 why == 1 ? "it never said it was ready" : "it took the command and said nothing", PCOM_WAIT_US / 1000000);
++        if (pcom_silent)
++            pr_emerg("proc_comm: NOTHING MORE IS ASKED OF IT. No clock or regulator can be switched: what the bootloader left on stays on, the rest stays off\n");
++    }
+     return ret;
++
++unanswered:
++    ret = -ETIMEDOUT;
++    if (!pcom_unanswered++)
++        pcom_first_unanswered = cmd;
++    if (why == 1)
++        pcom_silent = 1;
++    else if (++pcom_run >= PCOM_GIVE_UP)
++        pcom_silent = 2;
++    goto end;
+ }
+ EXPORT_SYMBOL(msm_proc_comm);
+ 
+@@ -518,6 +577,18 @@
+ 
+ early_initcall(msm_proc_comm_early_init);
+ 
++/* said once more at the end of the start, where it is still on the screen when the log stops */
++static int __init msm_proc_comm_summary(void)
++{
++    if (pcom_unanswered)
++        pr_emerg("proc_comm: the radio side answered %u commands and left %u unanswered, the first 0x%x%s\n",
++                 pcom_answered, pcom_unanswered, pcom_first_unanswered, pcom_silent ? ". IT IS SILENT: NO CLOCKS, SO NO WIFI AND NO CHARGING" : "");
++    else
++        pr_info("proc_comm: the radio side answered all %u commands\n", pcom_answered);
++    return 0;
++}
++late_initcall(msm_proc_comm_summary);
++
+ MODULE_LICENSE("GPL v2");
+ MODULE_AUTHOR("J0SH1X <aljoshua.hell@gmail.com");
+ MODULE_DESCRIPTION("MSM Proc Comm Driver");

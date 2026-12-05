@@ -1,0 +1,60 @@
+// SPDX-License-Identifier: BSD-3-Clause
+/*
+ * The Mozart's own WiFi pins, charger and battery link on qemu-hd2 (4 Dec 2026): the HD2 test tree with those three
+ * things as the Mozart's tree has them, for the emulator started with -M htcleo,mozart=on (moz/qemu-hd2-mozart.patch,
+ * on a copy of the emulator). The rest of the board is still the HD2's, as the emulator is. The test: kbuild.mjs moz.
+ */
+#include "qcom-qsd8250-starnet-hd2.dts"
+
+/ {
+	model = "HTC HD2 in qemu-hd2 with the Mozart's WiFi pins, charger and battery link (Starnet test)";
+
+	chosen {
+		/* the HD2 test tree's line, with the first start's report strip on as in the Mozart's tree */
+		bootargs = "earlycon keep_bootcon console=tty0 console=ttyMSM0 rodata=off starnet.station=10.0.2.2:8931 starnet.store=/dev/mmcblk0:-1048576 starnet.report=1";
+	};
+
+	/* as the Mozart's tree */
+	battery@1efe00 {
+		compatible = "starnet,htc-dex-battery";
+		reg = <0x001efe00 0x40>, <0x001ef2e0 0x4>, <0xac100410 0x4>;
+		charge-full-design-microamp-hours = <1300000>;
+	};
+};
+
+/* WIFI_EN, GPIO 127, high for on, as the Mozart's tree */
+&wifi_pwrseq {
+	reset-gpios = <&gpio 127 GPIO_ACTIVE_LOW>;
+	post-power-on-delay-ms = <120>;
+	power-off-delay-us = <200000>;
+};
+
+&i2c0 {
+	/delete-node/ battery@26;
+
+	charger@6a {
+		compatible = "starnet,tps65200";
+		reg = <0x6a>;
+		starnet,input-current-limit-microamp = <500000>;
+	};
+};
+
+&gpio {
+	/* the HD2's charger pin is not the Mozart's way */
+	/delete-node/ charger-enable-hog;
+
+	wifi_irq_default: wifi-irq-default {
+		pins = "gpio37";
+		function = "gpio";
+		bias-pull-down;
+	};
+};
+
+&sdcc1 {
+	pinctrl-names = "default";
+	pinctrl-0 = <&wifi_irq_default>;
+
+	wifi@1 {
+		interrupts-extended = <&gpio 37 IRQ_TYPE_LEVEL_HIGH>;
+	};
+};

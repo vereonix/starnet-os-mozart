@@ -1,0 +1,118 @@
+Starnet (3 Dec 2026): Broadcom's brcmfmac taught the dialect of the BCM4329 firmware of 2010, the one in the HTC 7
+Mozart's own ROM (rtecdc1.bin, 4.218.234.4, 28 Jun 2010), so the phone can use its own firmware with no download.
+Three differences from the firmware brcmfmac was written for: its data and event packets carry BDC header version 1
+(no data offset; the last byte is the signal), its events are version 1 (46 bytes, no ifidx or bsscfgidx), and
+its scan results are wl_bss_info version 108 (109 less the SNR at the end). Applied by kernel/vm/kernel-in.sh.
+Newer firmware is untouched: every change is taken only on the old version numbers.
+
+diff -u a/drivers/net/wireless/broadcom/brcm80211/brcmfmac/bcdc.c b/drivers/net/wireless/broadcom/brcm80211/brcmfmac/bcdc.c
+--- a/drivers/net/wireless/broadcom/brcm80211/brcmfmac/bcdc.c	2026-12-03 14:21:03.701500000 +0000
++++ b/drivers/net/wireless/broadcom/brcm80211/brcmfmac/bcdc.c	2026-12-03 14:21:18.383143500 +0000
+@@ -95,6 +95,7 @@
+ 	struct brcmf_proto_bcdc_dcmd msg;
+ 	unsigned char buf[BRCMF_DCMD_MAXLEN];
+ 	struct brcmf_fws_info *fws;
++	bool v1;	/* Starnet: the firmware speaks BDC version 1 (2010, the BCM4329's 4.218) */
+ };
+ 
+ 
+@@ -267,6 +268,9 @@
+ 	h = (struct brcmf_proto_bcdc_header *)(pktbuf->data);
+ 
+ 	h->flags = (BCDC_PROTO_VER << BCDC_FLAG_VER_SHIFT);
++	/* Starnet: answer 2010 firmware in its own version, which has no data offset */
++	if (((struct brcmf_bcdc *)drvr->proto->pd)->v1 && !offset)
++		h->flags = (1 << BCDC_FLAG_VER_SHIFT);
+ 	if (pktbuf->ip_summed == CHECKSUM_PARTIAL)
+ 		h->flags |= BCDC_FLAG_SUM_NEEDED;
+ 
+@@ -301,7 +305,16 @@
+ 		brcmf_dbg(INFO, "no matching ifp found\n");
+ 		return -EBADE;
+ 	}
+-	if (((h->flags & BCDC_FLAG_VER_MASK) >> BCDC_FLAG_VER_SHIFT) !=
++	/* Starnet: firmware of 2010 (the BCM4329's 4.218, as in the HTC Mozart's ROM) sends BDC version 1, whose
++	 * last byte is the signal strength, not a data offset: taken as such, and answered in kind */
++	if (((h->flags & BCDC_FLAG_VER_MASK) >> BCDC_FLAG_VER_SHIFT) == 1) {
++		struct brcmf_bcdc *bcdc = drvr->proto->pd;
++
++		if (!bcdc->v1)
++			brcmf_dbg(INFO, "BDC version 1 firmware\n");
++		bcdc->v1 = true;
++		h->data_offset = 0;
++	} else if (((h->flags & BCDC_FLAG_VER_MASK) >> BCDC_FLAG_VER_SHIFT) !=
+ 	    BCDC_PROTO_VER) {
+ 		bphy_err(drvr, "%s: non-BCDC packet received, flags 0x%x\n",
+ 			 brcmf_ifname(tmp_if), h->flags);
+diff -u a/drivers/net/wireless/broadcom/brcm80211/brcmfmac/cfg80211.c b/drivers/net/wireless/broadcom/brcm80211/brcmfmac/cfg80211.c
+--- a/drivers/net/wireless/broadcom/brcm80211/brcmfmac/cfg80211.c	2026-12-03 14:21:03.952329200 +0000
++++ b/drivers/net/wireless/broadcom/brcm80211/brcmfmac/cfg80211.c	2026-12-03 14:21:34.323340900 +0000
+@@ -3424,8 +3424,10 @@
+ 	int i;
+ 
+ 	bss_list = (struct brcmf_scan_results *)cfg->escan_info.escan_buf;
++	/* Starnet: version 108 is firmware of 2010 (the BCM4329's 4.218): the same up to the IEs, which it finds by
++	 * their offset, and without the SNR at the end, which is not read */
+ 	if (bss_list->count != 0 &&
+-	    bss_list->version != BRCMF_BSS_INFO_VERSION) {
++	    bss_list->version != BRCMF_BSS_INFO_VERSION && bss_list->version != 108) {
+ 		bphy_err(drvr, "Version %d != WL_BSS_INFO_VERSION\n",
+ 			 bss_list->version);
+ 		return -EOPNOTSUPP;
+diff -u a/drivers/net/wireless/broadcom/brcm80211/brcmfmac/fweh.c b/drivers/net/wireless/broadcom/brcm80211/brcmfmac/fweh.c
+--- a/drivers/net/wireless/broadcom/brcm80211/brcmfmac/fweh.c	2026-12-03 14:21:03.833865900 +0000
++++ b/drivers/net/wireless/broadcom/brcm80211/brcmfmac/fweh.c	2026-12-03 14:21:31.653142900 +0000
+@@ -486,11 +486,15 @@
+ 	struct brcmf_fweh_queue_item *event;
+ 	void *data;
+ 	u32 datalen;
++	/* Starnet: an event of version 1 (firmware of 2010, the BCM4329's 4.218) has no ifidx and bsscfgidx, so its
++	 * data starts two bytes sooner; both are taken as 0, the one interface such firmware has */
++	bool v1 = get_unaligned_be16(&event_packet->msg.version) == 1;
++	u32 hdrlen = sizeof(*event_packet) - (v1 ? 2 : 0);
+ 
+ 	/* get event info */
+ 	fwevt_idx = get_unaligned_be32(&event_packet->msg.event_type);
+ 	datalen = get_unaligned_be32(&event_packet->msg.datalen);
+-	data = &event_packet[1];
++	data = (u8 *)event_packet + hdrlen;
+ 
+ 	if (fwevt_idx >= fweh->num_event_codes)
+ 		return;
+@@ -499,7 +503,7 @@
+ 		return;
+ 
+ 	if (datalen > BRCMF_DCMD_MAXLEN ||
+-	    datalen + sizeof(*event_packet) > packet_len)
++	    datalen + hdrlen > packet_len)
+ 		return;
+ 
+ 	event = kzalloc_flex(*event, data, datalen, gfp);
+@@ -508,10 +512,12 @@
+ 
+ 	event->code = fwevt_idx;
+ 	event->datalen = datalen;
+-	event->ifidx = event_packet->msg.ifidx;
++	event->ifidx = v1 ? 0 : event_packet->msg.ifidx;
+ 
+ 	/* use memcpy to get aligned event message */
+-	memcpy(&event->emsg, &event_packet->msg, sizeof(event->emsg));
++	memcpy(&event->emsg, &event_packet->msg, sizeof(event->emsg) - (v1 ? 2 : 0));
++	if (v1)
++		event->emsg.ifidx = event->emsg.bsscfgidx = 0;
+ 	memcpy(event->data, data, datalen);
+ 	memcpy(event->ifaddr, event_packet->eth.h_dest, ETH_ALEN);
+ 
+diff -u a/drivers/net/wireless/broadcom/brcm80211/brcmfmac/fweh.h b/drivers/net/wireless/broadcom/brcm80211/brcmfmac/fweh.h
+--- a/drivers/net/wireless/broadcom/brcm80211/brcmfmac/fweh.h	2026-12-03 14:21:47.817888000 +0000
++++ b/drivers/net/wireless/broadcom/brcm80211/brcmfmac/fweh.h	2026-12-03 14:21:53.366792400 +0000
+@@ -373,7 +373,8 @@
+ 	if (skb->protocol != cpu_to_be16(ETH_P_LINK_CTL))
+ 		return;
+ 
+-	if ((skb->len + ETH_HLEN) < sizeof(*event_packet))
++	/* Starnet: less 2, for a version 1 event (firmware of 2010), which has no ifidx and bsscfgidx */
++	if ((skb->len + ETH_HLEN) < sizeof(*event_packet) - 2)
+ 		return;
+ 
+ 	event_packet = (struct brcmf_event *)skb_mac_header(skb);

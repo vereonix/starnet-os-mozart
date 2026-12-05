@@ -1,0 +1,158 @@
+// SPDX-License-Identifier: BSD-3-Clause
+/*
+ * The same kernel on qemu-hd2's model of the HTC HD2 (2 Dec 2026): the test bench for the Mozart's kernel, as the
+ * phone itself is not to be touched. The board is the HD2's (the Leo Revival Project's tree, the Nexus One's
+ * clocks so its first serial port works for the early log); everything Starnet adds is the Mozart's.
+ */
+#include "qcom-qsd8250-starnet.dtsi"
+#include <dt-bindings/interrupt-controller/irq.h>
+
+/ {
+	model = "HTC HD2 in qemu-hd2 (Starnet test)";
+	compatible = "htc,leo", "qcom,qsd8250";
+	chassis-type = "handset";
+
+	aliases {
+		serial0 = &blsp1_uart1;
+		mmc0 = &sdcc2;		/* the card stays mmcblk0 with the WiFi on the first controller */
+		mmc1 = &sdcc1;
+	};
+
+	/* the BCM4329's power, the HD2's WIFI_SHUTDOWN_N (GPIO 129 in qemu-hd2's htcleo.h, as in HTC's HD2 kernels):
+	 * low (off) until the SD controller has powered the slot, then high */
+	wifi_pwrseq: wifi-pwrseq {
+		compatible = "mmc-pwrseq-simple";
+		reset-gpios = <&gpio 129 GPIO_ACTIVE_LOW>;
+		post-power-on-delay-ms = <20>;
+	};
+
+	chosen {
+		/* the log on the first serial port from the first line, and on the screen; the serial port last, so it is
+		 * /dev/console and Starnet OS's own lines reach the test; the station is kbuild.mjs's stand-in on the PC,
+		 * reached over the emulated WiFi (3 Dec: qemu-hd2's own network is 10.0.3.x, so 10.0.2.2 is the PC) */
+		bootargs = "earlycon keep_bootcon console=tty0 console=ttyMSM0 rodata=off starnet.station=10.0.2.2:8931 starnet.store=/dev/mmcblk0:-1048576";
+		stdout-path = "serial0:115200n8";
+	};
+
+	gpio-keys {
+		compatible = "gpio-keys";
+		power {
+			label = "Power";
+			linux,code = <KEY_POWER>;
+			gpios = <&gpio 94 GPIO_ACTIVE_LOW>;
+		};
+	};
+
+	/* the HD2's key matrix (rows driven: 31, 32, 33; columns read: 41, 42, 40), each key given Starnet's meaning */
+	matrix_keys {
+		compatible = "htc,qsd8250-matrix-keys";
+		poll-interval = <20>;
+		row-gpios = <&gpio 31 GPIO_ACTIVE_HIGH>, <&gpio 32 GPIO_ACTIVE_HIGH>, <&gpio 33 GPIO_ACTIVE_HIGH>;
+		col-gpios = <&gpio 41 GPIO_ACTIVE_HIGH>, <&gpio 42 GPIO_ACTIVE_HIGH>, <&gpio 40 GPIO_ACTIVE_HIGH>;
+		keymap {
+			volume-up { row = <2>; col = <1>; linux,code = <KEY_VOLUMEUP>; active-low; };
+			volume-down { row = <2>; col = <0>; linux,code = <KEY_VOLUMEDOWN>; active-low; };
+			windows { row = <1>; col = <1>; linux,code = <KEY_SEARCH>; active-low; };
+			call { row = <1>; col = <0>; linux,code = <KEY_CAMERA>; active-low; };
+			end-call { row = <1>; col = <2>; linux,code = <KEY_CAMERA_FOCUS>; active-low; };
+			back { row = <0>; col = <1>; linux,code = <KEY_BACK>; active-low; };
+			home { row = <0>; col = <0>; linux,code = <KEY_HOME>; active-low; };
+		};
+	};
+};
+
+&vibrator {
+	enable-gpios = <&gpio 100 GPIO_ACTIVE_HIGH>;
+	status = "okay";
+};
+
+&qsd8250_clk {
+	status = "okay";
+	qcom,clk-ids = <9 31 36 37 52 19 20 21 22 23 24 25 26 34 35>;
+};
+
+&blsp1_uart1 {
+	status = "okay";
+	interrupts = <0>;
+	clocks = <&qsd8250_clk 1>;
+};
+
+&gpio {
+	/* the HD2's charger is the system's to switch on (MCHG_EN_N, low means charge; qemu-hd2 models it so):
+	 * held on here, so a cable in really charges and the battery and the light can be tested. The Mozart's
+	 * own charger pin is not known, so its tree has nothing of the kind yet */
+	charger-enable-hog {
+		gpio-hog;
+		gpios = <22 GPIO_ACTIVE_HIGH>;
+		output-low;
+		line-name = "charger enable (low)";
+	};
+
+	sdcc2_default: sdcc2-default {
+		clk-pins {
+			pins = "gpio56";
+			function = "func1";
+			bias-disable;
+			drive-strength = <8>;
+		};
+		cmd-dat-pins {
+			pins = "gpio51", "gpio52", "gpio53", "gpio54", "gpio55";
+			function = "func1";
+			bias-pull-up;
+			drive-strength = <4>;
+		};
+	};
+};
+
+&qsd8250_vreg {
+	status = "okay";
+	gp6_sdcard: gp6 {
+		regulator-name = "gp6";
+		qcom,vreg-id = <23>;
+		regulator-min-microvolt = <2850000>;
+		regulator-max-microvolt = <2850000>;
+	};
+};
+
+/* WiFi (3 Dec): the BCM4329 on the first SD controller, brcmfmac with the Mozart's own firmware and NVRAM (in the
+ * kernel's /lib/firmware). It signals on its own pin, the HD2's WIFI_IRQ, GPIO 152, held high while it has anything
+ * to read: a level, which brcmfmac needs (with an edge the next answer came while the pin was still high, and it
+ * waited for ever), and which the pin driver takes since patches/pinctrl-qsd8250-level.patch. The Mozart's pins are
+ * not known yet, so its tree has no WiFi */
+&sdcc1 {
+	status = "okay";
+	clocks = <&qsd8250_clk 5>, <&qsd8250_clk 6>;
+	vmmc-supply = <&v3p3_fixed>;
+	mmc-pwrseq = <&wifi_pwrseq>;
+	non-removable;
+	#address-cells = <1>;
+	#size-cells = <0>;
+
+	wifi@1 {
+		compatible = "brcm,bcm4329-fmac";
+		reg = <1>;
+		interrupts-extended = <&gpio 152 IRQ_TYPE_LEVEL_HIGH>;
+		interrupt-names = "host-wake";
+	};
+};
+
+&sdcc2 {
+	status = "okay";
+	vmmc-supply = <&gp6_sdcard>;
+	clocks = <&qsd8250_clk 7>, <&qsd8250_clk 8>;
+	pinctrl-names = "default";
+	pinctrl-0 = <&sdcc2_default>;
+};
+
+&usb1 {
+	clocks = <&qsd8250_clk 2>, <&qsd8250_clk 3>;
+	clock-names = "core", "iface";
+	ulpi {
+		usb1_phy: phy@0 {
+			clocks = <&qsd8250_clk 5>, <&sleep_clk>;
+			clock-names = "ref", "sleep";
+			v1p8-supply = <&v1p8_fixed>;
+			v3p3-supply = <&v3p3_fixed>;
+		};
+	};
+};

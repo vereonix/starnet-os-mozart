@@ -1,0 +1,19 @@
+Starnet (3 Dec 2026): the Leo kernel's QSD8250 pin driver read bank 6's interrupt status (GPIO 122 to 152) from
+0x103, a typo for 0x104 (every other bank is 4 apart, and mach-msm's gpio_hw.h has GPIO_INT_STATUS_6 at 0x104, as
+qemu-hd2 does). So no pin from 122 to 152 could interrupt: on the HD2 the WiFi chip's pin (152), on the Mozart its
+camera key's two pins (151, 152). Found when the WiFi chip's interrupt in qemu-hd2 came to "nobody cared".
+Applied by kernel/vm/kernel-in.sh.
+
+diff -u a/drivers/pinctrl/qcom/pinctrl-qsd8250.c b/drivers/pinctrl/qcom/pinctrl-qsd8250.c
+--- a/drivers/pinctrl/qcom/pinctrl-qsd8250.c	2026-12-03 16:36:19.856337800 +0000
++++ b/drivers/pinctrl/qcom/pinctrl-qsd8250.c	2026-12-03 16:40:13.810729400 +0000
+@@ -82,7 +82,8 @@
+ 	  REGION_GPIO1, REGION_CFG1,  95, 103 },
+ 	{ 0x10, 0x60, 0x100, 0xE0, 0xC0, 0x80, 0xA0, 0x30, 0x114,
+ 	  REGION_GPIO1, REGION_CFG1, 104, 121 },
+-	{ 0x14, 0x64, 0x103, 0xE4, 0xC4, 0x84, 0xA4, 0x34, 0x118,
++	/* Starnet: interrupt status 0x104 (GPIO_INT_STATUS_6 in mach-msm's gpio_hw.h), not 0x103 */
++	{ 0x14, 0x64, 0x104, 0xE4, 0xC4, 0x84, 0xA4, 0x34, 0x118,
+ 	  REGION_GPIO1, REGION_CFG1, 122, 152 },
+ 	{ 0x18, 0x68, 0x108, 0xE8, 0xC8, 0x88, 0xA8, 0x38, 0x11c,
+ 	  REGION_GPIO1, REGION_CFG1, 153, 164 },

@@ -1,0 +1,424 @@
+Starnet (3 Dec 2026): qemu-hd2's BCM4329 (commit bb53b5b) made to answer Linux's brcmfmac as the real chip and its
+2010 firmware would, so the handset kernel's WiFi can be tried before the phone. The model was written for the HD2's
+old Android and Windows Mobile drivers. Changed: the cores at the real chip's addresses (brcmfmac's chip.c) and the memory core's revision 4, the band
+and channel lists, the revision record, brcmfmac's "escan" scan answered with WLC_E_ESCAN_RESULT events, the
+network's beacon elements in its scan record (its name), events in the 2010 layout (version 1, 46 bytes, data after),
+and what such firmware lacks answered "unsupported" instead of a silent yes. Applied by kernel/vm/hd2-in.sh, which builds the emulator again when this file changes.
+
+diff -u a/src/qemu/hw/arm/htcleo/bcm4329.c b/src/qemu/hw/arm/htcleo/bcm4329.c
+--- a/src/qemu/hw/arm/htcleo/bcm4329.c	2026-12-03 14:54:35.310175800 +0000
++++ b/src/qemu/hw/arm/htcleo/bcm4329.c	2026-12-03 18:24:13.566677900 +0000
+@@ -51,9 +51,33 @@
+     [CORE_D11]    = { 0x812, 16 },
+     [CORE_SDIOD]  = { 0x829, 7 },
+     [CORE_ARM]    = { 0x82a, 2 },
+-    [CORE_SOCRAM] = { 0x80e, 3 },
++    [CORE_SOCRAM] = { 0x80e, 4 },   /* Starnet: 4, not 3: brcmfmac sizes */
++};                                  /* the RAM only from 4 up, so the real */
++                                    /* 4329, which it supports, is 4 or up */
++
++/*
++ * Starnet (3 Dec 2026): where each core sits on the real BCM4329's backbone,
++ * as Linux's brcmfmac (chip.c, Broadcom's own) addresses them: not one after
++ * another, the SDIO device core is far up at 0x18011000.
++ */
++static const uint32_t core_base[NCORES] = {
++    [CORE_CC]     = 0x18000000u,
++    [CORE_D11]    = 0x18001000u,
++    [CORE_ARM]    = 0x18002000u,
++    [CORE_SOCRAM] = 0x18003000u,
++    [CORE_SDIOD]  = 0x18011000u,
+ };
+ 
++static int bp_core(uint32_t a)
++{
++    for (int c = 0; c < NCORES; c++) {
++        if (a >= core_base[c] && a < core_base[c] + SI_CORE_SIZE) {
++            return c;
++        }
++    }
++    return -1;
++}
++
+ #define CHIPID              (0x4329 | (3u << 16) | (NCORES << 24))
+ #define CC_CAP_PMU          0x10000000u
+ 
+@@ -136,6 +160,9 @@
+ #define WLC_GET_VAR         262
+ #define WLC_SET_VAR         263
+ #define WLC_IOCTL_MAGIC     0x14e46c77
++#define WLC_GET_REVINFO     98
++#define WLC_GET_BANDLIST    140
++#define WLC_BAND_2G         2
+ 
+ #define CDCF_IOC_ERROR      0x01
+ #define CDCF_IOC_SET        0x02
+@@ -150,9 +177,13 @@
+ #define WLC_E_LINK          16
+ #define WLC_E_NDIS_LINK     18
+ #define WLC_E_SCAN_COMPLETE 26
++#define WLC_E_ESCAN_RESULT  69
+ #define WLC_E_STATUS_NO_NETWORKS 3
++#define WLC_E_STATUS_ABORT  4
++#define WLC_E_STATUS_PARTIAL 8
+ 
+ #define BSS_INFO_LEN        124
++#define BSS_TOTAL_LEN       (BSS_INFO_LEN + 32)     /* with the IEs, 29 bytes */
+ #define AP_CHANNEL          6
+ #define AP_RSSI             (-45)
+ #define RX_QUEUE_MAX        256
+@@ -205,6 +236,8 @@
+ 
+     /* 802.11 state */
+     bool up, associated, scanning;
++    bool escanning;             /* Starnet: the "escan" iovar's scan (brcmfmac's) */
++    uint16_t escan_sync;
+     int pending_join;
+     uint8_t mac[6];
+     GHashTable *iovars;         /* name -> GByteArray */
+@@ -269,36 +302,50 @@
+     bcm_update_irq(s);
+ }
+ 
+-static void bcm_send_event(Bcm4329State *s, uint32_t type, uint32_t status,
+-                           uint16_t flags, const uint8_t *addr)
++/*
++ * Starnet (3 Dec 2026): an event with data after it.  Version 1 of
++ * wl_event_msg_t, as the 4.218 firmware of 2010 sends it: 46 bytes, ending
++ * at the interface name (no ifidx or bsscfgidx), so its data starts 70 bytes
++ * into the packet.
++ */
++static void bcm_send_event_data(Bcm4329State *s, uint32_t type,
++                                uint32_t status, uint16_t flags,
++                                const uint8_t *addr, const uint8_t *data,
++                                size_t dlen)
+ {
+-    uint8_t ev[14 + 10 + 48];
++    g_autofree uint8_t *ev = g_malloc0(70 + dlen);
+     uint8_t bdc[BDC_HDRLEN] = { 0x10, 0, 0, 0 };
+ 
+-    memset(ev, 0, sizeof(ev));
+     memcpy(ev, s->mac, 6);                  /* ether dst */
+     memcpy(ev + 6, s->mac, 6);              /* ether src */
+     stw_be_p(ev + 12, 0x886c);              /* ETHER_TYPE_BRCM */
+     stw_be_p(ev + 14, 0x8001);              /* BCMILCP_SUBTYPE_VENDOR_LONG */
+-    stw_be_p(ev + 16, 8 + 48);
+-    ev[18] = 0;
++    stw_be_p(ev + 16, 8 + 46 + dlen);
+     ev[19] = 0x00;                          /* BRCM OUI 00:10:18 */
+     ev[20] = 0x10;
+     ev[21] = 0x18;
+     stw_be_p(ev + 22, 1);                   /* BCMILCP_BCM_SUBTYPE_EVENT */
+-    stw_be_p(ev + 24, 1);                   /* wl_event_msg_t version */
++    stw_be_p(ev + 24, 1);                   /* wl_event_msg_t version 1 */
+     stw_be_p(ev + 26, flags);
+     stl_be_p(ev + 28, type);
+     stl_be_p(ev + 32, status);
+-    stl_be_p(ev + 36, 0);                   /* reason */
+-    stl_be_p(ev + 40, 0);                   /* auth type: open */
+-    stl_be_p(ev + 44, 0);                   /* datalen */
++    stl_be_p(ev + 44, dlen);                /* datalen */
+     if (addr) {
+         memcpy(ev + 48, addr, 6);
+     }
+     memcpy(ev + 54, "eth0", 4);
+-    DPRINTF("event %u status %u flags %u\n", type, status, flags);
+-    bcm_queue_frame(s, CHAN_EVENT, bdc, sizeof(bdc), ev, sizeof(ev));
++    if (dlen) {
++        memcpy(ev + 70, data, dlen);
++    }
++    DPRINTF("event %u status %u flags %u data %zu\n", type, status, flags,
++            dlen);
++    bcm_queue_frame(s, CHAN_EVENT, bdc, sizeof(bdc), ev, 70 + dlen);
++}
++
++static void bcm_send_event(Bcm4329State *s, uint32_t type, uint32_t status,
++                           uint16_t flags, const uint8_t *addr)
++{
++    bcm_send_event_data(s, type, status, flags, addr, NULL, 0);
+ }
+ 
+ /* is event type enabled in the host's "event_msgs" mask? */
+@@ -326,9 +373,9 @@
+ 
+ static void bcm_fill_bss_info(uint8_t *b)
+ {
+-    memset(b, 0, BSS_INFO_LEN);
++    memset(b, 0, BSS_TOTAL_LEN);
+     stl_le_p(b + 0, 108);                   /* WL_BSS_INFO_VERSION */
+-    stl_le_p(b + 4, BSS_INFO_LEN);
++    stl_le_p(b + 4, BSS_TOTAL_LEN);
+     memcpy(b + 8, ap_bssid, 6);
+     stw_le_p(b + 14, 100);                  /* beacon period */
+     stw_le_p(b + 16, 0x0401);               /* ESS, short slot: open */
+@@ -342,20 +389,73 @@
+     b[80] = (uint8_t)-92;                   /* noise */
+     b[88] = AP_CHANNEL;                     /* ctl_ch */
+     stw_le_p(b + 116, BSS_INFO_LEN);        /* ie_offset */
+-    stl_le_p(b + 120, 0);                   /* ie_length */
++    /*
++     * Starnet (3 Dec 2026): the beacon's elements after the fixed part, as
++     * the firmware passes them on: Linux's cfg80211 takes a network's name
++     * from its SSID element, so with none the network had no name.
++     */
++    {
++        uint8_t *ie = b + BSS_INFO_LEN;
++        size_t sl = strlen(ap_ssid);
++
++        *ie++ = 0;                          /* SSID */
++        *ie++ = sl;
++        memcpy(ie, ap_ssid, sl);
++        ie += sl;
++        *ie++ = 1;                          /* supported rates */
++        *ie++ = 8;
++        memcpy(ie, ap_rates, 8);
++        ie += 8;
++        *ie++ = 3;                          /* DS parameter set */
++        *ie++ = 1;
++        *ie++ = AP_CHANNEL;
++        *ie++ = 50;                         /* extended rates */
++        *ie++ = sizeof(ap_rates) - 8;
++        memcpy(ie, ap_rates + 8, sizeof(ap_rates) - 8);
++        ie += sizeof(ap_rates) - 8;
++        stl_le_p(b + 120, ie - (b + BSS_INFO_LEN));     /* ie_length */
++    }
+ }
+ 
+ /* wl_scan_results_t with our one BSS; returns the length */
+ static size_t bcm_scan_results(uint8_t *b, size_t max)
+ {
+-    if (max < 12 + BSS_INFO_LEN) {
++    if (max < 12 + BSS_TOTAL_LEN) {
+         return 0;
+     }
+-    stl_le_p(b + 0, 12 + BSS_INFO_LEN);
++    stl_le_p(b + 0, 12 + BSS_TOTAL_LEN);
+     stl_le_p(b + 4, 108);
+     stl_le_p(b + 8, 1);
+     bcm_fill_bss_info(b + 12);
+-    return 12 + BSS_INFO_LEN;
++    return 12 + BSS_TOTAL_LEN;
++}
++
++/*
++ * Starnet (3 Dec 2026): the "escan" scan Linux's brcmfmac asks for, answered
++ * as firmware does: one WLC_E_ESCAN_RESULT event a network found (status
++ * partial), carrying wl_escan_result_t (buflen, version, sync_id, bss_count,
++ * then the network), and a last one with status success and no network.
++ */
++static void bcm_escan_done(Bcm4329State *s, bool aborted)
++{
++    uint8_t r[12 + BSS_TOTAL_LEN];
++
++    if (!aborted) {
++        memset(r, 0, sizeof(r));
++        stl_le_p(r, sizeof(r));
++        stl_le_p(r + 4, 108);
++        stw_le_p(r + 8, s->escan_sync);
++        stw_le_p(r + 10, 1);
++        bcm_fill_bss_info(r + 12);
++        bcm_send_event_data(s, WLC_E_ESCAN_RESULT, WLC_E_STATUS_PARTIAL, 0,
++                            NULL, r, sizeof(r));
++    }
++    memset(r, 0, 12);
++    stl_le_p(r, 12);
++    stl_le_p(r + 4, 108);
++    stw_le_p(r + 8, s->escan_sync);
++    bcm_send_event_data(s, WLC_E_ESCAN_RESULT,
++                        aborted ? WLC_E_STATUS_ABORT : 0, 0, NULL, r, 12);
+ }
+ 
+ static void bcm_disassociate(Bcm4329State *s)
+@@ -378,6 +478,10 @@
+         s->scanning = false;
+         bcm_send_event(s, WLC_E_SCAN_COMPLETE, 0, 0, NULL);
+     }
++    if (s->escanning) {
++        s->escanning = false;
++        bcm_escan_done(s, false);
++    }
+     if (s->pending_join > 0) {
+         s->associated = true;
+         bcm_send_event(s, WLC_E_AUTH, 0, 0, ap_bssid);
+@@ -430,11 +534,50 @@
+     } else if (!strcmp(name, "nmode")) {
+         memset(buf, 0, len);
+         stl_le_p(buf, 1);
++    } else if (!strcmp(name, "chanspec")) {
++        /* Starnet: the channel it is on */
++        memset(buf, 0, len);
++        if (!s->associated) {
++            return BCME_NOTASSOCIATED;
++        }
++        stl_le_p(buf, 0x2B00 | AP_CHANNEL);
++    } else if (!strcmp(name, "chanspecs")) {
++        /* Starnet: the channels it may use, 2.4 GHz 1 to 13 at 20 MHz; asked
++         * for 40 MHz ones (the chanspec after the name), it has none, and
++         * brcmfmac then leaves 40 MHz off */
++        if (len >= 14 && (ldl_le_p(buf + 10) & 0x0C00) == 0x0C00) {
++            memset(buf, 0, len);
++            return BCME_UNSUPPORTED;
++        }
++        memset(buf, 0, len);
++        if (len >= 4 + 4 * 13) {
++            stl_le_p(buf, 13);
++            for (int i = 0; i < 13; i++) {
++                stl_le_p(buf + 4 + 4 * i, 0x2B00 | (i + 1));
++            }
++        }
++    } else if (!strcmp(name, "rxchain")) {
++        memset(buf, 0, len);
++        stl_le_p(buf, 1);                   /* one antenna */
+     } else if ((a = g_hash_table_lookup(s->iovars, name))) {
+         memset(buf, 0, len);
+         memcpy(buf, a->data, MIN(len, a->len));
++    } else if (!strcmp(name, "event_msgs") || !strcmp(name, "wsec") ||
++               !strcmp(name, "wpa_auth") || !strcmp(name, "auth") ||
++               !strcmp(name, "per_chan_info") ||
++               !strcmp(name, "mimo_bw_cap") || !strcmp(name, "mpc") ||
++               !strcmp(name, "assoc_info") ||
++               !strcmp(name, "assoc_req_ies") ||
++               !strcmp(name, "assoc_resp_ies")) {
++        memset(buf, 0, len);                /* known to it, nothing set */
+     } else {
+-        memset(buf, 0, len);
++        /*
++         * Starnet: anything else is unknown to this firmware, as real
++         * firmware answers (brcmfmac asks for many things to learn what
++         * the firmware can do: p2p, pfn, wowl, mfp, tdls, the CLM...).
++         */
++        DPRINTF("get \"%s\": unsupported\n", name);
++        return BCME_UNSUPPORTED;
+     }
+     return 0;
+ }
+@@ -442,8 +585,45 @@
+ static int bcm_set_var(Bcm4329State *s, const char *name, const uint8_t *v,
+                        size_t len)
+ {
++    /*
++     * Starnet: what firmware of 2010 does not have, refused as it would be.
++     * "bus:rxglom" is the one that matters: taken, brcmfmac would send frames
++     * glommed with a header this model does not read; "join" leaves brcmfmac
++     * to join by WLC_SET_SSID, the 2010 way.
++     */
++    static const char *const refused[] = {
++        "bus:rxglom", "join", "tlv", "ampdu_hostreorder",
++        "sup_wpa", "mfp", "bip", "txbf", "tdls_enable", "p2p_disc", "pfn",
++        "pfn_set", "pfnclear", "wowl", "arp_ol", "arpoe", "ndoe",
++        "mkeep_alive", "apsta", "mbss", "interface_remove", "bsscfg:ssid",
++        "event_msgs_ext", "bw_cap",
++    };
++
++    for (size_t i = 0; i < ARRAY_SIZE(refused); i++) {
++        if (!strcmp(name, refused[i])) {
++            DPRINTF("set \"%s\": unsupported\n", name);
++            return BCME_UNSUPPORTED;
++        }
++    }
+     if (!strcmp(name, "cur_etheraddr") && len >= 6) {
+         memcpy(s->mac, v, 6);
++    } else if (!strcmp(name, "escan")) {
++        /* wl_escan_params_t: version, action (1 start, 3 abort), sync_id */
++        if (len >= 8) {
++            uint16_t action = lduw_le_p(v + 4);
++
++            s->escan_sync = lduw_le_p(v + 6);
++            if (action == 3) {
++                if (s->escanning) {
++                    s->escanning = false;
++                    bcm_escan_done(s, true);
++                }
++            } else {
++                s->escanning = true;
++                bcm_kick(s, SCAN_MS);
++            }
++        }
++        return 0;
+     } else if (!strcmp(name, "iscan")) {
+         /* wl_iscan_params_t: version, action (start/continue/abort) */
+         if (len >= 6 && lduw_le_p(v + 4) != 3) {
+@@ -469,6 +649,32 @@
+     case WLC_GET_VERSION:
+         stl_le_p(buf, 1);
+         return 0;
++    case WLC_GET_BANDLIST:
++        /* Starnet: one band, 2.4 GHz (brcmfmac registers no radio without) */
++        memset(buf, 0, len);
++        if (len >= 8) {
++            stl_le_p(buf, 1);
++            stl_le_p(buf + 4, WLC_BAND_2G);
++        }
++        return 0;
++    case WLC_GET_REVINFO:
++        /* Starnet: wlc_rev_info_t: vendor, device, radio rev, chip rev,
++         * core rev, board, board vendor, board rev, driver, ucode, bus,
++         * chip, phy type (the Mozart NVRAM's board numbers) */
++        memset(buf, 0, len);
++        if (len >= 56) {
++            stl_le_p(buf + 0, 0x14e4);
++            stl_le_p(buf + 4, 0x432f);
++            stl_le_p(buf + 12, 3);
++            stl_le_p(buf + 16, 16);
++            stl_le_p(buf + 20, 0x4b9);
++            stl_le_p(buf + 24, 0x14e4);
++            stl_le_p(buf + 28, 0x36);
++            stl_le_p(buf + 40, 0);          /* bus: SDIO */
++            stl_le_p(buf + 44, 0x4329);
++            stl_le_p(buf + 48, 4);          /* phy: N */
++        }
++        return 0;
+     case WLC_UP:
+         s->up = true;
+         return 0;
+@@ -557,8 +763,8 @@
+         if (!s->associated) {
+             return BCME_NOTASSOCIATED;
+         }
+-        if (len >= 4 + BSS_INFO_LEN) {
+-            stl_le_p(buf, BSS_INFO_LEN);
++        if (len >= 4 + BSS_TOTAL_LEN) {
++            stl_le_p(buf, BSS_TOTAL_LEN);
+             bcm_fill_bss_info(buf + 4);
+         }
+         return 0;
+@@ -997,7 +1203,7 @@
+ static void bcm_fw_stop(Bcm4329State *s)
+ {
+     s->fw_running = false;
+-    s->up = s->associated = s->scanning = false;
++    s->up = s->associated = s->scanning = s->escanning = false;
+     s->pending_join = 0;
+     s->intstatus = 0;
+     s->tohostmbdata = 0;
+@@ -1019,8 +1225,8 @@
+     if (a < RAM_SIZE) {
+         return ldl_le_p(s->ram + a);
+     }
+-    if (a >= SI_ENUM_BASE && a < SI_ENUM_BASE + NCORES * SI_CORE_SIZE) {
+-        int c = (a - SI_ENUM_BASE) / SI_CORE_SIZE;
++    if (bp_core(a) >= 0) {
++        int c = bp_core(a);
+         uint32_t off = a & (SI_CORE_SIZE - 1);
+ 
+         switch (off) {
+@@ -1033,7 +1239,7 @@
+         case SB_TMSTATEHIGH:
+             return 0;                   /* never busy */
+         case SB_ADMATCH0:
+-            return SI_ENUM_BASE + c * SI_CORE_SIZE;
++            return core_base[c];
+         }
+         if (c == CORE_CC) {
+             switch (off) {
+@@ -1070,8 +1276,8 @@
+         stl_le_p(s->ram + a, v);
+         return;
+     }
+-    if (a >= SI_ENUM_BASE && a < SI_ENUM_BASE + NCORES * SI_CORE_SIZE) {
+-        int c = (a - SI_ENUM_BASE) / SI_CORE_SIZE;
++    if (bp_core(a) >= 0) {
++        int c = bp_core(a);
+         uint32_t off = a & (SI_CORE_SIZE - 1);
+ 
+         if (c == CORE_SDIOD) {

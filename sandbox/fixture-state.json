@@ -1,0 +1,113 @@
+{
+  "about": "Made-up figures for the stand-in station (standin.mjs). Nothing here is real. Each line is the fields of one protocol line, the first being its kind.",
+  "lines": [
+    ["w", "needs", "W", "warn", "NEEDS YOU", "Charge the phone", "and 1 more"],
+    ["w", "gen", "W", "ok", "SOLAR", "SUN 1.2 kW  BATT 64%", "House 410 W, selling 790 W"],
+    ["w", "saga", "W", "ok", "SAGA: Linux on the Mozart", "First start, 4 of 6", "Next: flash the test image"],
+    ["w", "odin", "H", "ok", "ODIN", "Ready", "Press SEARCH"],
+    ["w", "todo", "H", "warn", "TO-DO", "1 late", ""],
+    ["w", "computers", "H", "ok", "COMPUTERS", "3 of 4", "awake"],
+    ["w", "jobs", "H", "ok", "JOBS", "1 running", "today"],
+    ["w", "mail", "H", "ok", "MAIL", "None for you", "12 not read"],
+    ["w", "media", "H", "ok", "MEDIA", "Quiet", "in the library"],
+    ["w", "nas", "H", "ok", "STORAGE", "41 C", "18.2 TB free"],
+    ["w", "night", "W", "ok", "OVERNIGHT", "Quiet night", "Nothing needed you."],
+    ["need", "todo", "Charge the phone", "Its battery is 16 years old."],
+    ["need", "saga", "Say yes to the first flash", "The test image is ready."],
+    ["wing", "home", "Home", "1 saga"],
+    ["wing", "generator", "Generator", "Sun 1.2 kW, 64%"],
+    ["wing", "comms", "Comms", "No mail for you"],
+    ["wing", "media", "Media", "Quiet"],
+    ["wing", "storage", "Storage", "41 C, 18.2 TB free"],
+    ["crew", "reel", "Reel", "Media", "Runs the media library"],
+    ["crew", "odin", "Odin", "Home", "The station's assistant"],
+    ["crew", "volt", "Volt", "Generator", "Watches the house battery"],
+    ["crew", "post", "Post", "Comms", "Reads the mail"],
+    ["crew", "disk", "Disk", "Storage", "Watches the disks"]
+  ],
+  "pages": {
+    "gen": [
+      ["title", "SOLAR"],
+      ["k", "SUN", "1.2 kW"],
+      ["k", "HOUSE", "410 W"],
+      ["bar", "BATTERY", "64", "64%, filling"],
+      ["k", "GRID", "Selling 790 W"],
+      ["k", "INVERTER", "Making power, 31 C"],
+      ["h", "TODAY"],
+      ["k", "MADE", "6.4 kWh"],
+      ["k", "USED", "5.1 kWh"],
+      ["k", "BOUGHT", "0.8 kWh"],
+      ["k", "SOLD", "2.1 kWh"],
+      ["bar", "FROM YOUR OWN POWER", "84", "84%"],
+      ["k", "PEAK", "3.1 kW"],
+      ["g", "SUN TODAY, top 2.4 kW", "0,0,0,0,0,0,0,0,0,0,0,0,0,0,2,6,12,20,31,42,55,63,74,85,92,100,97,90,82,70,58,44,31,20,11,5,1,0,0,0,0,0,0,0,0,0,0,0"],
+      ["g", "HOUSE TODAY, top 2.9 kW", "12,11,10,10,9,10,9,10,11,12,14,20,35,52,30,25,22,21,20,25,40,100,60,30,24,22,21,23,25,27,30,34,38,55,70,64,48,40,36,30,26,22,20,18,16,15,14,13"],
+      ["h", "YESTERDAY"],
+      ["k", "MADE", "5.9 kWh"],
+      ["k", "USED", "6.0 kWh"],
+      ["k", "BOUGHT", "1.4 kWh"],
+      ["t", "Made-up figures from the stand-in station. On a real station this page is filled from the inverter."]
+    ],
+    "saga": [
+      ["title", "SAGAS"],
+      ["h", "Linux on the Mozart"],
+      ["bar", "STEPS", "66", "4 of 6"],
+      ["k", "DONE", "Downgrade the bootloader"],
+      ["k", "DONE", "RSPL, then HSPL"],
+      ["k", "DONE", "The kernel, in the emulator"],
+      ["k", "DONE", "WiFi and charging, in the emulator"],
+      ["k", "NOW", "The first start on the phone"],
+      ["k", "LATER", "Touch, sound, the SIM"],
+      ["t", "A made-up saga for the stand-in station. A saga is a long-running project with chapters and next steps."],
+      ["k", "YOU", "Charge the battery full"],
+      ["k", "YOU", "Say yes to the first flash"]
+    ],
+    "needs": [
+      ["title", "NEEDS YOU"],
+      ["h", "Charge the phone"],
+      ["t", "Its battery is 16 years old."],
+      ["h", "Say yes to the first flash"],
+      ["t", "The test image is ready."]
+    ],
+    "todo": [
+      ["title", "TO-DO"],
+      ["k", "LATE", "1"],
+      ["h", "TODAY"],
+      ["k", "TO DO", "Charge the phone"],
+      ["k", "DONE", "Find a 2 GB SD card"]
+    ],
+    "computers": [
+      ["title", "COMPUTERS"],
+      ["k", "NAS", "Online"],
+      ["k", "WORK PC", "Online"],
+      ["k", "LAPTOP", "Online"],
+      ["k", "STAND-IN PC", "Asleep or off"]
+    ],
+    "mail": [
+      ["title", "MAIL"],
+      ["k", "FOR YOU, NOT READ", "0"],
+      ["k", "TO KNOW", "3 of 9 not read"],
+      ["k", "NEWS", "9"]
+    ],
+    "media": [
+      ["title", "MEDIA"],
+      ["k", "DOWNLOADING", "0"],
+      ["k", "QUEUED", "0"],
+      ["h", "THE LIBRARY"],
+      ["k", "SPACE FREE", "18.2 TB"]
+    ],
+    "nas": [
+      ["title", "STORAGE"],
+      ["k", "PROCESSOR", "41 C"],
+      ["bar", "MEMORY USED", "62", "10 of 16 GB"],
+      ["bar", "STORAGE USED", "41", "18.2 TB free"],
+      ["k", "PROBLEMS", "0 failed, 0 warnings"]
+    ],
+    "night": [
+      ["title", "OVERNIGHT"],
+      ["t", "Quiet night. Nothing needed you."],
+      ["k", "FIXED", "2"],
+      ["k", "NEEDED NOTHING", "11"]
+    ]
+  }
+}
