@@ -12,6 +12,7 @@ void wifi_forget(void);
 void wifi_awake(int on);                     // screen off: no looking and no rejoining until it is on again
 void wifi_nudge(void);                       // one try at joining again, screen off or not
 int set_ip(const char *ifn, const char *ip, const char *mask, const char *gw);
+void wifi_hmac_sha1(const unsigned char *key, int kn, const void *d, int n, unsigned char out[20]);   // for the cable's key (cable.c)
 // The settings device and where on it the phone's two blocks start (os.c): the sandbox's /dev/vda from 0, or what
 // the kernel line says, starnet.store=<device>[:<byte offset>], a negative offset counted back from the end.
 extern char store_path[64];

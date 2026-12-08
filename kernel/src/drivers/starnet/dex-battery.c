@@ -27,17 +27,39 @@
  *
  * Not proved on the phone: any of it, and above all that the radio side still answers DEX once Windows is not
  * there to start its drivers. If it does not, there is no battery figure, and the charger still charges.
- * Tested against a stand-in for the radio side in qemu-hd2.
+ * Tested against a stand-in for the radio side in qemu-hd2. (5 Dec, the first start: it reads, 4005 mV, 98%.)
+ *
+ * 8 Dec: the phone switched off and restarted as Windows does, since this driver holds the DEX link (Vereonix: "holding
+ * the power (screen lock button) for 10 seconds should turn the device off completely, as currently I keep having to
+ * remove the battery every time"). Until then Linux's switch off was the Leo kernel's msm-poweroff-proc_comm.c:
+ * proc_comm's PCOM_POWER_DOWN, then a loop for ever, and its restart PCOM_RESET_CHIP the same; the Mozart's radio
+ * side has said no to most of what proc_comm asks, so either could leave the phone hung, screen and all.
+ *
+ *   switch off   OEM_Misc.dll's DEX_IOControl, ioctl 0x90000094 (0xedd82474 on): "Enter SYSTEM POWER OFF",
+ *                "PMIC- Shutdown device++.", then DEX command 0x14 with no data, sent as 0x8A is (0xedd83244, the
+ *                command byte with bit 8 clear). Then, if the phone is still on: proc_comm's PCOM_POWER_DOWN, then
+ *                PS_HOLD (below), which on Windows restarts it: something, rather than a phone hung for ever
+ *   restart      nk.exe's SoftReset (0x80516b64): 350 ms, then for ever: pin 25's owner bit (9) set in 0xA8F00504,
+ *                the pin set up as a plain GPIO (its number to PAGE 0xA8F00410, 0 to CONFIG 0xA8F00414) and driven
+ *                low (bit 9 cleared at 0xA9100C00, set at 0xA9100C08: out, then output enable), through its pin
+ *                helper 0x8051581c. Pin 25 is PS_HOLD, the line that keeps the power chip on; the HD2's Android
+ *                restarts the same way (htcleo_reset). Windows' crash path tells the radio side first (DEX 0x22,
+ *                "DEX restart ARM9"), its ordinary restart does not
+ *
+ * Both are taken only with `starnet,ps-hold-pin` in the node (the Mozart's tree: 25), and run ahead of the Leo
+ * kernel's (priority SYS_OFF_PRIO_HIGH). Interrupts are off by then, so the link is asked here without sleeping.
  */
 #include <linux/delay.h>
 #include <linux/io.h>
 #include <linux/jiffies.h>
+#include <linux/mach-msm/msm-proc_comm.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
 #include <linux/of.h>
 #include <linux/of_address.h>
 #include <linux/platform_device.h>
 #include <linux/power_supply.h>
+#include <linux/reboot.h>
 
 #define DEX_COMMAND		0x00
 #define DEX_STATUS		0x04
@@ -48,6 +70,16 @@
 #define DEX_DATA_RESULT		0x24
 #define DEX_FAILED		0x200
 #define DEX_GET_BATTERY_DATA	0x8a
+#define DEX_PMIC_SHUTDOWN	0x14		/* Windows' "SYSTEM POWER OFF" */
+
+/* PS_HOLD's registers, for pins 16 to 42 (the second pin setup block and the second GPIO block), from the ROM */
+#define TLMM2_BASE		0xa8f00000
+#define TLMM2_PAGE		0x410
+#define TLMM2_CONFIG		0x414
+#define TLMM2_OWNER		0x504		/* a set bit: the pin is this side's */
+#define GPIO2_BASE		0xa9100c00
+#define GPIO2_OUT		0x00
+#define GPIO2_OE		0x08
 
 #define FRESH_MS	2000		/* a reading is good for this long */
 #define SULK_MS		30000		/* after no answer, do not ask again for this long */
@@ -57,6 +89,8 @@ struct dexbatt {
 	void __iomem *dex, *vref, *ring;
 	struct mutex lock;
 	struct power_supply *psy;
+	void __iomem *tlmm2, *gpio2;		/* for PS_HOLD, when the node names its pin */
+	u32 pshold;
 	u32 full_uah, ir_mohm;
 	bool have;
 	int err;
@@ -93,6 +127,77 @@ static int dex_cmd(struct dexbatt *b, u32 cmd)
 	writel(0, b->dex + DEX_STATUS);			/* as Windows leaves them */
 	writel(0, b->dex + DEX_DATA_RESULT);
 	return status & DEX_FAILED ? -EIO : 0;
+}
+
+/* The same, for the switch off: interrupts are off and nothing may sleep, and a battery read cut short where its task
+ * stopped may never finish, so after 100 ms the command goes in all the same. wait_ms for the answer */
+static int dex_cmd_now(struct dexbatt *b, u32 cmd, int wait_ms)
+{
+	u32 serial;
+	int i;
+
+	for (i = 0; i < 100 && readl(b->dex + DEX_SERIAL) != readl(b->dex + DEX_SERIAL_CHECK); i++)
+		mdelay(1);
+	serial = readl(b->dex + DEX_SERIAL) + 1;
+	writel(cmd, b->dex + DEX_COMMAND);
+	writel(0, b->dex + DEX_DATA);
+	writel(serial, b->dex + DEX_SERIAL);
+	wmb();
+	writel(1, b->ring);
+	for (i = 0; readl(b->dex + DEX_SERIAL_CHECK) != serial; i++) {
+		if (i >= wait_ms)
+			return -ETIMEDOUT;
+		mdelay(1);
+	}
+	return readl(b->dex + DEX_STATUS) & DEX_FAILED ? -EIO : 0;
+}
+
+/* PS_HOLD low, as nk.exe's SoftReset does it, once (it is done again and again: the radio side may take the pin back) */
+static void dex_ps_hold_low(struct dexbatt *b)
+{
+	u32 bit = BIT(b->pshold - 16);
+
+	writel(readl(b->tlmm2 + TLMM2_OWNER) | bit, b->tlmm2 + TLMM2_OWNER);
+	writel(b->pshold, b->tlmm2 + TLMM2_PAGE);
+	writel(0, b->tlmm2 + TLMM2_CONFIG);
+	writel(readl(b->gpio2 + GPIO2_OUT) & ~bit, b->gpio2 + GPIO2_OUT);
+	writel(readl(b->gpio2 + GPIO2_OE) | bit, b->gpio2 + GPIO2_OE);
+}
+
+static void __noreturn dex_ps_hold_forever(struct dexbatt *b)
+{
+	for (;;) {
+		dex_ps_hold_low(b);
+		mdelay(1);
+	}
+}
+
+static int dex_power_off(struct sys_off_data *d)
+{
+	struct dexbatt *b = d->cb_data;
+	int r, i;
+
+	pr_emerg("starnet: switching off as Windows does: DEX 0x14, the power chip's shutdown\n");
+	r = dex_cmd_now(b, DEX_PMIC_SHUTDOWN, 1000);
+	if (!r)
+		for (i = 0; i < 3000; i++)		/* it said yes: the power goes in its own time */
+			mdelay(1);
+	pr_emerg("starnet: still on after DEX 0x14 (%s); asking proc_comm's POWER_DOWN\n",
+		 r == -EIO ? "it said no" : r ? "no answer" : "it said yes");
+	r = msm_proc_comm(PCOM_POWER_DOWN, NULL, NULL);
+	for (i = 0; i < 2000; i++)
+		mdelay(1);
+	pr_emerg("starnet: still on after POWER_DOWN (%d); pin %u (PS_HOLD) low, which on Windows restarts it\n", r, b->pshold);
+	dex_ps_hold_forever(b);
+}
+
+static int dex_restart(struct sys_off_data *d)
+{
+	struct dexbatt *b = d->cb_data;
+
+	pr_emerg("starnet: restarting as Windows does: pin %u (PS_HOLD) low in 350 ms\n", b->pshold);
+	mdelay(350);
+	dex_ps_hold_forever(b);
 }
 
 /* the thermistor: raw ADC against tenths of a degree, from battery.dll's formula (B 4360, 25 C in the middle) */
@@ -309,6 +414,24 @@ static int dex_probe(struct platform_device *pdev)
 		dev_warn(dev, "battery over DEX: the radio side gave no reading (%d); serial %u, check %u\n", r,
 			 readl(b->dex + DEX_SERIAL), readl(b->dex + DEX_SERIAL_CHECK));
 	mutex_unlock(&b->lock);
+
+	/* the switch off and the restart (8 Dec, above), only where the tree names PS_HOLD's pin */
+	if (!of_property_read_u32(dev->of_node, "starnet,ps-hold-pin", &b->pshold)) {
+		if (b->pshold < 16 || b->pshold > 42)
+			dev_warn(dev, "PS_HOLD on pin %u: only 16 to 42 are known, so Linux's own switch off stays\n", b->pshold);
+		else {
+			b->tlmm2 = ioremap(TLMM2_BASE, 0x1000);		/* mapped, not claimed: the pin driver's */
+			b->gpio2 = ioremap(GPIO2_BASE, 0x20);
+			if (!b->tlmm2 || !b->gpio2)
+				return dev_err_probe(dev, -ENOMEM, "PS_HOLD's registers would not map\n");
+			r = devm_register_sys_off_handler(dev, SYS_OFF_MODE_POWER_OFF, SYS_OFF_PRIO_HIGH, dex_power_off, b);
+			if (!r)
+				r = devm_register_sys_off_handler(dev, SYS_OFF_MODE_RESTART, SYS_OFF_PRIO_HIGH, dex_restart, b);
+			if (r)
+				return dev_err_probe(dev, r, "the switch off and restart would not register\n");
+			dev_info(dev, "switch off by DEX 0x14 and restart by pin %u (PS_HOLD), as Windows does\n", b->pshold);
+		}
+	}
 
 	cfg.drv_data = b;
 	cfg.fwnode = dev_fwnode(dev);

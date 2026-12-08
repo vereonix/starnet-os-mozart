@@ -16,7 +16,7 @@ wget -q -O /tmp/src.tar "http://$H/tar/src" && tar xf /tmp/src.tar -C $S || die 
 # Starnet's patches to the kernel's own files (3 Dec): each kept as applied inside the tree, so a changed patch
 # takes the old one off first and an unchanged one is left alone
 mkdir -p $S/.starnet-applied
-for p in brcmfmac-2010-firmware pinctrl-qsd8250-bank6 pinctrl-qsd8250-level msm-proc_comm-timeout; do
+for p in brcmfmac-2010-firmware pinctrl-qsd8250-bank6 pinctrl-qsd8250-level msm-proc_comm-timeout pinctrl-qsd8250-direct reset-qcom-pcom-noradio ci-hdrc-msm-vbus-always brcmfmac-per-chan-info g-serial-composite i2c-qsd8250-pin-mux; do
   getk patches/$p.patch /tmp/$p.patch
   cmp -s /tmp/$p.patch $S/.starnet-applied/$p.patch && continue
   if [ -f $S/.starnet-applied/$p.patch ]; then patch -p1 -R -s -f -d $S < $S/.starnet-applied/$p.patch >/src/patch.log 2>&1 || die "patch $p would not come off: $(tail -3 /src/patch.log)"; fi
@@ -62,6 +62,17 @@ if wget -q -O /src/fw/wifi.blk "http://$H/secret/wifi" 2>/dev/null && [ "$(wc -c
 else
   rm -f /src/fw/wifi.blk /src/wifi-built-in
   say "no WiFi network built in (none laid by Setup-Handset-WiFi.cmd)"
+fi
+# the cable over WiFi's key (6 Dec, os/cable.c): made on the PC's own disk and kept there
+# (kbuild\secret\cable.key); with it Starnet OS listens on TCP 8795 for whoever proves it holds the key. Never said here
+rm -f /src/fw/cable.key
+if wget -q -O /src/fw/cable.key "http://$H/secret/cable" 2>/dev/null && [ "$(wc -c < /src/fw/cable.key)" = 65 ]; then
+  grep -q '^dir /etc/starnet ' /src/initramfs.list || printf 'dir /etc 0755 0 0\ndir /etc/starnet 0755 0 0\n' >> /src/initramfs.list
+  printf 'file /etc/starnet/cable-key /src/fw/cable.key 0600 0 0\n' >> /src/initramfs.list
+  say "THE CABLE OVER WIFI IS BUILT IN (TCP 8795, with this PC's key): keep this kernel and its NBH on this PC"
+else
+  rm -f /src/fw/cable.key
+  say "no cable over WiFi built in (no key)"
 fi
 say "Starnet OS for /init: $(wc -c < /src/starnet-init) bytes; WiFi firmware $(wc -c < /src/fw/brcmfmac4329-sdio.bin) and NVRAM $(wc -c < /src/fw/brcmfmac4329-sdio.txt)"
 

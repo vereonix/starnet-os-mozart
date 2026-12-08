@@ -55,6 +55,8 @@
 		compatible = "starnet,htc-dex-battery";
 		reg = <0x001efe00 0x40>, <0x001ef2e0 0x4>, <0xac100410 0x4>;
 		charge-full-design-microamp-hours = <1300000>;
+		/* 8 Dec: the switch off by DEX 0x14 and the restart by PS_HOLD, pin 25, as Windows does (dex-battery.c) */
+		starnet,ps-hold-pin = <25>;
 	};
 
 	chosen {
@@ -62,7 +64,11 @@
 		 * the NAS; Starnet OS's two blocks in the hidden card's last MB */
 		/* starnet.report=1 (4 Dec): three small lines at the foot of Starnet OS's lock screen saying what the
 		 * charger, the battery and the radio side each answered, to photograph on the first start */
-		bootargs = "console=ttyGS0 console=tty0 rodata=off starnet.station=192.0.2.1:8098 starnet.store=/dev/mmcblk0:-1048576 starnet.report=1";
+		/* g_serial.n_ports=2 starnet.cable=/dev/ttyGS1 (5 Dec): USB's second serial port is the cable, the build PC's way in
+		 * to Starnet OS (os/cable.c, cable/phone.mjs); the first stays the kernel's console */
+		/* g_serial.iSerialNumber=STARNETMOZART (6 Dec, night): a serial number, so Windows names the device by it, not
+		 * by the port it is in: a new device to Windows once the two ports are said its way (patches/g-serial-composite) */
+		bootargs = "console=ttyGS0 console=tty0 rodata=off g_serial.n_ports=2 g_serial.iSerialNumber=STARNETMOZART starnet.cable=/dev/ttyGS1 starnet.station=192.0.2.1:8098 starnet.store=/dev/mmcblk0:-1048576 starnet.report=1";
 	};
 
 	/* the side keys (low when pressed). The Mozart's own ROM (3 Dec): its key driver's five "direct keys" are
@@ -117,8 +123,11 @@
 	starnet,axes = <(-1) 2 (-3)>;
 };
 
-/* the same clocks as the HD2: they are the radio side's numbers for this chip, not the board's */
+/* the same clocks as the HD2: they are the radio side's numbers for this chip, not the board's. Since 5 Dec they go
+ * through Starnet's own driver (drivers/starnet/qsd8250-direct-clk.c): the Mozart's radio side said no to every clock
+ * at the first start, so the driver sets a clock in the clock controller itself when it does */
 &qsd8250_clk {
+	compatible = "starnet,qsd8250-direct-clk";
 	status = "okay";
 	qcom,clk-ids = <9 36 37 52 19 20 21 22 23 24 25 26 34 35>;
 };
@@ -227,13 +236,27 @@
 &usb1 {
 	clocks = <&qsd8250_clk 1>, <&qsd8250_clk 2>;
 	clock-names = "core", "iface";
+	/* the cable taken as always in (6 Dec, patches/ci-hdrc-msm-vbus-always.patch): the Mozart's radio side senses
+	 * the cable, not the PHY, so at the second start g_serial was ready and the build PC saw nothing at all */
+	starnet,vbus-always;
 
 	ulpi {
+		/* its reference clock is USB_PHY (52, index 3). The Leo tree gives it index 4, which is SDC1, the WiFi's SD
+		 * clock: harmless where the radio side switches clocks, but here it would start SDC1 for USB (5 Dec) */
 		usb1_phy: phy@0 {
-			clocks = <&qsd8250_clk 4>, <&sleep_clk>;
+			clocks = <&qsd8250_clk 3>, <&sleep_clk>;
 			clock-names = "ref", "sleep";
 			v1p8-supply = <&v1p8_fixed>;
 			v3p3-supply = <&v3p3_fixed>;
+			/* the PHY's settings as the Mozart's own bootloader writes them (spl.bin's usbdcd_init, read 6 Dec by
+			 * the clock session), the HD2's Android board file's too: 0x32 is 0x30. The Leo tree's 0x31 there is
+			 * one bit off both */
+			qcom,init-seq = /bits/ 8 <
+				0x31 0x0c
+				0x32 0x30
+				0x0d 0x1d
+				0x10 0x1d
+			>;
 		};
 	};
 };

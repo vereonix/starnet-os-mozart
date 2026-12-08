@@ -8,6 +8,8 @@
 //   --quiet      nothing from this PC's speakers or microphone (tests: SANDBOX_AUDIO the wav it plays into,
 //                SANDBOX_MIC the raw 16 bit stereo file the phone hears, by SDL's "disk" driver)
 //   --no-build   use what is built; --mem 64    the phone's memory in MB
+// The cable (5 Dec, os/cable.c): the phone's /dev/hvc0 is a line on 127.0.0.1:<port + 4>, as the Mozart's USB line is on the build PC;
+//   node cable/phone.mjs --port <port + 4> talks down it.
 // The emulator is not the Mozart: a Cortex-A7 board with the same 480 x 800 screen. It proves the
 // OS, not the phone's own drivers or its speed.
 import fs from 'node:fs';
@@ -23,7 +25,7 @@ import { odinText, faceText, widgetLines, pageText } from './standin.mjs';   // 
 
 const arg = n => { const i = process.argv.indexOf('--' + n); return i < 0 ? null : process.argv[i + 1] || ''; };
 const has = n => process.argv.includes('--' + n);
-const PORT = Number(process.env.SANDBOX_PORT || 8961), QMP = PORT + 1, STAND = PORT + 2;
+const PORT = Number(process.env.SANDBOX_PORT || 8961), QMP = PORT + 1, STAND = PORT + 2, CABLE = PORT + 4, NETCABLE = PORT + 5;
 const LIVE = has('live'), WIFI = has('wifi'), MEM = Number(arg('mem') || (WIFI ? 128 : 64)), AIR = PORT + 3;
 const here = path.dirname(fileURLToPath(import.meta.url));
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'starnet-os-'));
@@ -59,10 +61,11 @@ function boot() {
   const store = path.join(OUT, 'settings-' + PORT + '.img'); if (WIFI && !fs.existsSync(store)) fs.writeFileSync(store, Buffer.alloc(65536));
   const AUDIO = process.env.SANDBOX_AUDIO, qemu = path.join(TOOLS, 'qemu/qemu-system-arm.exe');
   const args = ['-cpu', 'cortex-a7', '-smp', '1', '-m', String(MEM), '-global', 'virtio-mmio.force-legacy=false',
-    '-kernel', K, '-initrd', path.join(OUT, WIFI ? 'initrd-wifi.gz' : 'initrd.gz'), '-append', 'console=ttyAMA0 quiet loglevel=3 ' + (WIFI ? 'rdinit=/sandbox/air starnet.station=192.168.77.1:8098 air.station=' + station : 'rdinit=/init starnet.ip=10.0.2.15 starnet.gw=10.0.2.2 starnet.station=' + station),
+    '-kernel', K, '-initrd', path.join(OUT, WIFI ? 'initrd-wifi.gz' : 'initrd.gz'), '-append', 'console=ttyAMA0 quiet loglevel=3 ' + (WIFI ? 'rdinit=/sandbox/air starnet.station=192.168.77.1:8098 air.station=' + station : 'rdinit=/init starnet.ip=10.0.2.15 starnet.gw=10.0.2.2 starnet.station=' + station) + ' starnet.cable=/dev/hvc0' + (process.env.SANDBOX_REPORT ? ' starnet.report=1' : ''),   // SANDBOX_REPORT: the first start's report strip, as on the phone
     ...(WIFI ? ['-drive', 'if=none,id=s,format=raw,file=' + store.replace(/\\/g, '/'), '-device', 'virtio-blk-device,drive=s'] : []),
     '-device', 'virtio-gpu-device,xres=480,yres=800', '-device', 'virtio-keyboard-device', '-device', 'virtio-tablet-device',
-    '-netdev', 'user,id=n' + (WIFI ? ',hostfwd=tcp:127.0.0.1:' + AIR + '-10.0.2.15:9100' : ''), '-device', 'virtio-net-device,netdev=n', '-display', 'none', '-monitor', 'none', '-serial', 'stdio', '-qmp', 'tcp:127.0.0.1:' + QMP + ',server=on,wait=off',
+    // the cable over WiFi (6 Dec): the phone's TCP 8795 on 127.0.0.1:<port + 5>, the plain sandbox only (with --wifi the phone's own address is on the pretend air)
+    '-netdev', 'user,id=n' + (WIFI ? ',hostfwd=tcp:127.0.0.1:' + AIR + '-10.0.2.15:9100' : ',hostfwd=tcp:127.0.0.1:' + NETCABLE + '-10.0.2.15:8795'), '-device', 'virtio-net-device,netdev=n', '-display', 'none', '-monitor', 'none', '-serial', 'stdio', '-qmp', 'tcp:127.0.0.1:' + QMP + ',server=on,wait=off',
     // sound: this PC's own speakers and microphone, opened only when the phone opens its own; or files, in a test
     ...(AUDIO ? ['-audiodev', 'sdl,id=m', '-device', 'virtio-sound-device,audiodev=m', '-audiodev', 'wav,id=a,path=' + AUDIO, '-device', 'virtio-sound-device,streams=1,audiodev=a'] : ['-audiodev', has('quiet') ? 'none,id=a' : 'dsound,id=a', '-device', 'virtio-sound-device,audiodev=a'])];
   let machine = 'virt,highmem=off', dtb = [];
@@ -70,7 +73,8 @@ function boot() {
   if (WIFI) { const f = path.join(tmp, 'board.dtb').replace(/\\/g, '/'); const plain = []; for (let i = 0; i < args.length; i += 2) if (!['-serial', '-qmp', '-audiodev'].includes(args[i])) plain.push(args[i], args[i + 1]);
     spawnSync(qemu, ['-M', machine + ',dumpdtb=' + f, ...plain, '-audiodev', 'none,id=a', '-audiodev', 'none,id=m', '-serial', 'none'], { windowsHide: true });
     try { fs.writeFileSync(f, addLight(fs.readFileSync(f))); dtb = ['-dtb', f]; } catch (e) { console.error('NO LIGHT: ' + e.message); } }
-  vm = spawn(qemu, ['-M', machine, ...dtb, ...args], { windowsHide: true, env: AUDIO ? { ...process.env, SDL_AUDIODRIVER: 'disk', SDL_DISKAUDIOFILE: 'NUL', SDL_DISKAUDIOFILEIN: process.env.SANDBOX_MIC } : process.env });
+  const cable = ['-device', 'virtio-serial-device', '-chardev', 'socket,id=cb,host=127.0.0.1,port=' + CABLE + ',server=on,wait=off', '-device', 'virtconsole,chardev=cb'];   // the cable, left out of the board's dump above
+  vm = spawn(qemu, ['-M', machine, ...dtb, ...args, ...cable], { windowsHide: true, env: AUDIO ? { ...process.env, SDL_AUDIODRIVER: 'disk', SDL_DISKAUDIOFILE: 'NUL', SDL_DISKAUDIOFILEIN: process.env.SANDBOX_MIC } : process.env });
   let rest = '';
   const take = d => { rest += d; const l = rest.split(/\r?\n/); rest = l.pop(); for (const s of l) { if (s === 'BUZZ') buzzes++; log.push(s); if (log.length > 500) log.shift(); console.log('  phone: ' + s); } };
   vm.stdout.on('data', take); vm.stderr.on('data', take);
@@ -115,7 +119,7 @@ const server = http.createServer(async (req, res) => {
   if (!/^(localhost|127\.0\.0\.1):/.test(req.headers.host || '') || (req.method === 'POST' && !/^http:\/\/(localhost|127\.0\.0\.1):/.test(req.headers.origin || ''))) return json(403, { error: 'this page only' });
   if (req.method === 'GET' && url.pathname === '/') { res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }); return res.end(fs.readFileSync(path.join(here, 'phone.html'))); }
   if (url.pathname === '/screen.png') { const b = await screen(); if (!b) return json(503, { error: 'off' }); res.writeHead(200, { 'content-type': 'image/png', 'cache-control': 'no-store' }); return res.end(b); }
-  if (url.pathname === '/state') return json(200, { lamps, on: !!qmp, live: LIVE, wifi: WIFI, mem: MEM, buzzes, standAsks, log: log.slice(-40), up: Date.now() - started });
+  if (url.pathname === '/state') return json(200, { lamps, on: !!qmp, live: LIVE, wifi: WIFI, mem: MEM, cable: CABLE, netCable: WIFI ? null : NETCABLE, buzzes, standAsks, log: log.slice(-40), up: Date.now() - started });
   if (url.pathname === '/lamps') return json(200, { now: lamps, log: lampLog });
   if (req.method !== 'POST') return json(404, {});
   let b = ''; for await (const c of req) b += c; let o; try { o = JSON.parse(b || '{}'); } catch { return json(400, {}); }
@@ -132,5 +136,5 @@ const stop = () => { if (vm) vm.kill(); try { fs.rmSync(tmp, { recursive: true, 
 process.on('SIGINT', stop); process.on('SIGTERM', stop); process.on('exit', () => { if (vm) vm.kill(); });
 if (!has('no-build')) { console.log('Building Starnet OS...'); try { const r = build(); console.log('Built: ' + Math.round(r.init / 1024) + ' KB'); } catch (e) { console.error('NOT BUILT: ' + e.message); process.exit(1); } }
 for (const s of [server, standIn]) s.on('error', e => { console.error(e.code === 'EADDRINUSE' ? 'THE PHONE IS ALREADY RUNNING in another window. Use http://localhost:' + PORT + ', or close that window first.' : e.message); process.exit(2); });
-standIn.listen(STAND, '127.0.0.1'); server.listen(PORT, '127.0.0.1', () => { console.log('The phone: http://localhost:' + PORT + (LIVE ? '  (LIVE station: Odin is really asked)' : '  (stand-in station)')); boot();
+standIn.listen(STAND, '127.0.0.1'); server.listen(PORT, '127.0.0.1', () => { console.log('The phone: http://localhost:' + PORT + (LIVE ? '  (LIVE station: Odin is really asked)' : '  (stand-in station)') + ', its cable on 127.0.0.1:' + CABLE); boot();
   if (has('open')) spawn('cmd', ['/c', 'start', '', 'http://localhost:' + PORT], { windowsHide: true }); });   // only once the page is there

@@ -4,10 +4,11 @@ old Android and Windows Mobile drivers. Changed: the cores at the real chip's ad
 and channel lists, the revision record, brcmfmac's "escan" scan answered with WLC_E_ESCAN_RESULT events, the
 network's beacon elements in its scan record (its name), events in the 2010 layout (version 1, 46 bytes, data after),
 and what such firmware lacks answered "unsupported" instead of a silent yes. Applied by kernel/vm/hd2-in.sh, which builds the emulator again when this file changes.
+6 Dec: three answers made as the Mozart's own firmware gave them on the phone: "per_chan_info" refused (the phone's
+WiFi stopped on it), "rxchain" unsupported, "join_pref" refused.
 
-diff -u a/src/qemu/hw/arm/htcleo/bcm4329.c b/src/qemu/hw/arm/htcleo/bcm4329.c
---- a/src/qemu/hw/arm/htcleo/bcm4329.c	2026-12-03 14:54:35.310175800 +0000
-+++ b/src/qemu/hw/arm/htcleo/bcm4329.c	2026-12-03 18:24:13.566677900 +0000
+--- a/src/qemu/hw/arm/htcleo/bcm4329.c	2026-12-06 16:50:12.914950100 +0000
++++ b/src/qemu/hw/arm/htcleo/bcm4329.c	2026-12-06 16:57:38.299848800 +0000
 @@ -51,9 +51,33 @@
      [CORE_D11]    = { 0x812, 16 },
      [CORE_SDIOD]  = { 0x829, 7 },
@@ -43,7 +44,7 @@ diff -u a/src/qemu/hw/arm/htcleo/bcm4329.c b/src/qemu/hw/arm/htcleo/bcm4329.c
  #define CHIPID              (0x4329 | (3u << 16) | (NCORES << 24))
  #define CC_CAP_PMU          0x10000000u
  
-@@ -136,6 +160,9 @@
+@@ -136,11 +160,15 @@
  #define WLC_GET_VAR         262
  #define WLC_SET_VAR         263
  #define WLC_IOCTL_MAGIC     0x14e46c77
@@ -53,7 +54,13 @@ diff -u a/src/qemu/hw/arm/htcleo/bcm4329.c b/src/qemu/hw/arm/htcleo/bcm4329.c
  
  #define CDCF_IOC_ERROR      0x01
  #define CDCF_IOC_SET        0x02
-@@ -150,9 +177,13 @@
+ #define BCME_NOTASSOCIATED  (-17)
+ #define BCME_UNSUPPORTED    (-23)
++#define BCME_BADCHAN        (-20)
+ 
+ /* events */
+ #define WLC_E_SET_SSID      0
+@@ -150,9 +178,13 @@
  #define WLC_E_LINK          16
  #define WLC_E_NDIS_LINK     18
  #define WLC_E_SCAN_COMPLETE 26
@@ -67,7 +74,7 @@ diff -u a/src/qemu/hw/arm/htcleo/bcm4329.c b/src/qemu/hw/arm/htcleo/bcm4329.c
  #define AP_CHANNEL          6
  #define AP_RSSI             (-45)
  #define RX_QUEUE_MAX        256
-@@ -205,6 +236,8 @@
+@@ -205,6 +237,8 @@
  
      /* 802.11 state */
      bool up, associated, scanning;
@@ -76,7 +83,7 @@ diff -u a/src/qemu/hw/arm/htcleo/bcm4329.c b/src/qemu/hw/arm/htcleo/bcm4329.c
      int pending_join;
      uint8_t mac[6];
      GHashTable *iovars;         /* name -> GByteArray */
-@@ -269,36 +302,50 @@
+@@ -269,36 +303,50 @@
      bcm_update_irq(s);
  }
  
@@ -139,7 +146,7 @@ diff -u a/src/qemu/hw/arm/htcleo/bcm4329.c b/src/qemu/hw/arm/htcleo/bcm4329.c
  }
  
  /* is event type enabled in the host's "event_msgs" mask? */
-@@ -326,9 +373,9 @@
+@@ -326,9 +374,9 @@
  
  static void bcm_fill_bss_info(uint8_t *b)
  {
@@ -151,7 +158,7 @@ diff -u a/src/qemu/hw/arm/htcleo/bcm4329.c b/src/qemu/hw/arm/htcleo/bcm4329.c
      memcpy(b + 8, ap_bssid, 6);
      stw_le_p(b + 14, 100);                  /* beacon period */
      stw_le_p(b + 16, 0x0401);               /* ESS, short slot: open */
-@@ -342,20 +389,73 @@
+@@ -342,20 +390,73 @@
      b[80] = (uint8_t)-92;                   /* noise */
      b[88] = AP_CHANNEL;                     /* ctl_ch */
      stw_le_p(b + 116, BSS_INFO_LEN);        /* ie_offset */
@@ -229,7 +236,7 @@ diff -u a/src/qemu/hw/arm/htcleo/bcm4329.c b/src/qemu/hw/arm/htcleo/bcm4329.c
  }
  
  static void bcm_disassociate(Bcm4329State *s)
-@@ -378,6 +478,10 @@
+@@ -378,6 +479,10 @@
          s->scanning = false;
          bcm_send_event(s, WLC_E_SCAN_COMPLETE, 0, 0, NULL);
      }
@@ -240,7 +247,7 @@ diff -u a/src/qemu/hw/arm/htcleo/bcm4329.c b/src/qemu/hw/arm/htcleo/bcm4329.c
      if (s->pending_join > 0) {
          s->associated = true;
          bcm_send_event(s, WLC_E_AUTH, 0, 0, ap_bssid);
-@@ -430,11 +534,50 @@
+@@ -430,11 +535,58 @@
      } else if (!strcmp(name, "nmode")) {
          memset(buf, 0, len);
          stl_le_p(buf, 1);
@@ -267,14 +274,22 @@ diff -u a/src/qemu/hw/arm/htcleo/bcm4329.c b/src/qemu/hw/arm/htcleo/bcm4329.c
 +            }
 +        }
 +    } else if (!strcmp(name, "rxchain")) {
++        /* Starnet (6 Dec): the Mozart's own firmware has no rxchain
++         * (brcmfmac said "rxchain unsupported" on the phone) */
 +        memset(buf, 0, len);
-+        stl_le_p(buf, 1);                   /* one antenna */
++        return BCME_UNSUPPORTED;
++    } else if (!strcmp(name, "per_chan_info")) {
++        /* Starnet (6 Dec): the Mozart's own firmware said no to this on the
++         * phone, asked with a chanspec, and its no failed brcmfmac's whole
++         * attach (-52, "brcmf_construct_chaninfo failed"). What it says to a
++         * plain channel number is not known, so no to that too */
++        memset(buf, 0, len);
++        return BCME_BADCHAN;
      } else if ((a = g_hash_table_lookup(s->iovars, name))) {
          memset(buf, 0, len);
          memcpy(buf, a->data, MIN(len, a->len));
 +    } else if (!strcmp(name, "event_msgs") || !strcmp(name, "wsec") ||
 +               !strcmp(name, "wpa_auth") || !strcmp(name, "auth") ||
-+               !strcmp(name, "per_chan_info") ||
 +               !strcmp(name, "mimo_bw_cap") || !strcmp(name, "mpc") ||
 +               !strcmp(name, "assoc_info") ||
 +               !strcmp(name, "assoc_req_ies") ||
@@ -292,7 +307,7 @@ diff -u a/src/qemu/hw/arm/htcleo/bcm4329.c b/src/qemu/hw/arm/htcleo/bcm4329.c
      }
      return 0;
  }
-@@ -442,8 +585,45 @@
+@@ -442,8 +594,46 @@
  static int bcm_set_var(Bcm4329State *s, const char *name, const uint8_t *v,
                         size_t len)
  {
@@ -308,6 +323,7 @@ diff -u a/src/qemu/hw/arm/htcleo/bcm4329.c b/src/qemu/hw/arm/htcleo/bcm4329.c
 +        "pfn_set", "pfnclear", "wowl", "arp_ol", "arpoe", "ndoe",
 +        "mkeep_alive", "apsta", "mbss", "interface_remove", "bsscfg:ssid",
 +        "event_msgs_ext", "bw_cap",
++        "join_pref",    /* Starnet (6 Dec): refused on the phone, -52 */
 +    };
 +
 +    for (size_t i = 0; i < ARRAY_SIZE(refused); i++) {
@@ -338,7 +354,7 @@ diff -u a/src/qemu/hw/arm/htcleo/bcm4329.c b/src/qemu/hw/arm/htcleo/bcm4329.c
      } else if (!strcmp(name, "iscan")) {
          /* wl_iscan_params_t: version, action (start/continue/abort) */
          if (len >= 6 && lduw_le_p(v + 4) != 3) {
-@@ -469,6 +649,32 @@
+@@ -469,6 +659,32 @@
      case WLC_GET_VERSION:
          stl_le_p(buf, 1);
          return 0;
@@ -371,7 +387,7 @@ diff -u a/src/qemu/hw/arm/htcleo/bcm4329.c b/src/qemu/hw/arm/htcleo/bcm4329.c
      case WLC_UP:
          s->up = true;
          return 0;
-@@ -557,8 +763,8 @@
+@@ -557,8 +773,8 @@
          if (!s->associated) {
              return BCME_NOTASSOCIATED;
          }
@@ -382,7 +398,7 @@ diff -u a/src/qemu/hw/arm/htcleo/bcm4329.c b/src/qemu/hw/arm/htcleo/bcm4329.c
              bcm_fill_bss_info(buf + 4);
          }
          return 0;
-@@ -997,7 +1203,7 @@
+@@ -997,7 +1213,7 @@
  static void bcm_fw_stop(Bcm4329State *s)
  {
      s->fw_running = false;
@@ -391,7 +407,7 @@ diff -u a/src/qemu/hw/arm/htcleo/bcm4329.c b/src/qemu/hw/arm/htcleo/bcm4329.c
      s->pending_join = 0;
      s->intstatus = 0;
      s->tohostmbdata = 0;
-@@ -1019,8 +1225,8 @@
+@@ -1019,8 +1235,8 @@
      if (a < RAM_SIZE) {
          return ldl_le_p(s->ram + a);
      }
@@ -402,7 +418,7 @@ diff -u a/src/qemu/hw/arm/htcleo/bcm4329.c b/src/qemu/hw/arm/htcleo/bcm4329.c
          uint32_t off = a & (SI_CORE_SIZE - 1);
  
          switch (off) {
-@@ -1033,7 +1239,7 @@
+@@ -1033,7 +1249,7 @@
          case SB_TMSTATEHIGH:
              return 0;                   /* never busy */
          case SB_ADMATCH0:
@@ -411,7 +427,7 @@ diff -u a/src/qemu/hw/arm/htcleo/bcm4329.c b/src/qemu/hw/arm/htcleo/bcm4329.c
          }
          if (c == CORE_CC) {
              switch (off) {
-@@ -1070,8 +1276,8 @@
+@@ -1070,8 +1286,8 @@
          stl_le_p(s->ram + a, v);
          return;
      }

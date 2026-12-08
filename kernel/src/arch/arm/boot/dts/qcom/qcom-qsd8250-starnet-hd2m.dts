@@ -19,7 +19,14 @@
 		compatible = "starnet,htc-dex-battery";
 		reg = <0x001efe00 0x40>, <0x001ef2e0 0x4>, <0xac100410 0x4>;
 		charge-full-design-microamp-hours = <1300000>;
+		starnet,ps-hold-pin = <25>;	/* 8 Dec, as the Mozart's: the emulator's PS_HOLD is pin 25 too */
 	};
+};
+
+/* the clocks through Starnet's own driver, as the Mozart's tree (5 Dec): asked of the radio side first, set in the
+ * clock controller when it says no, which the emulator's stand-in does with -M htcleo,mozart=on,pcom=refuses */
+&qsd8250_clk {
+	compatible = "starnet,qsd8250-direct-clk";
 };
 
 /* WIFI_EN, GPIO 127, high for on, as the Mozart's tree */
@@ -57,4 +64,10 @@
 	wifi@1 {
 		interrupts-extended = <&gpio 37 IRQ_TYPE_LEVEL_HIGH>;
 	};
+};
+
+/* the cable taken as always in, as the Mozart's tree has it (6 Dec, patches/ci-hdrc-msm-vbus-always.patch), so the
+ * refuse and moz jobs start the controller the way the phone now does */
+&usb1 {
+	starnet,vbus-always;
 };

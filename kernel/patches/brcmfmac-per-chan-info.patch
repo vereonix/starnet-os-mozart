@@ -1,0 +1,44 @@
+Starnet (6 Dec 2026): brcmfmac's channel list made to survive firmware that will not answer "per_chan_info".
+On the Mozart's second and third starts its own BCM4329 firmware (4.218.234.4, 2010) loaded and answered, then
+brcmfmac stopped: "brcmf_construct_chaninfo failed (-52)", "Setting wiphy bands failed", "dongle is not
+responding". The firmware has "chanspecs" and gave the list; it said no to "per_chan_info" asked with a chanspec, and
+brcmf_construct_chaninfo kept that call's error in the variable it returns, so the last channel's no failed the
+whole attach. Now the answer is kept apart; a no is asked again with the plain channel number (older firmware's
+way), and a no to both leaves the channel with no radar or passive mark (2.4 GHz has no radar). Applied by
+kernel/vm/kernel-in.sh after brcmfmac-2010-firmware.patch, whose cfg80211.c it is made against.
+
+--- a/drivers/net/wireless/broadcom/brcm80211/brcmfmac/cfg80211.c	2026-12-06 16:51:44.319785200 +0000
++++ b/drivers/net/wireless/broadcom/brcm80211/brcmfmac/cfg80211.c	2026-12-06 16:51:44.790818800 +0000
+@@ -7004,7 +7004,7 @@
+ 	struct ieee80211_channel *channel;
+ 	struct brcmf_chanspec_list *list;
+ 	struct brcmu_chan ch;
+-	int err;
++	int err, cierr;
+ 	u8 *pbuf;
+ 	u32 i, j;
+ 	u32 total;
+@@ -7110,9 +7110,20 @@
+ 			ch.bw = BRCMU_CHAN_BW_20;
+ 			cfg->d11inf.encchspec(&ch);
+ 			chaninfo = ch.chspec;
+-			err = brcmf_fil_bsscfg_int_query(ifp, "per_chan_info",
+-							 &chaninfo);
+-			if (!err) {
++			/* Starnet (6 Dec 2026): the Mozart's firmware of 2010 said
++			 * no here (-52), and the no of the last channel came back
++			 * as this function's own, failing the whole attach. Asked
++			 * again with the plain channel number, as older firmware
++			 * takes it; what comes back only marks radar and passive
++			 * channels, so a no to both leaves the channel unmarked */
++			cierr = brcmf_fil_bsscfg_int_query(ifp, "per_chan_info",
++							   &chaninfo);
++			if (cierr) {
++				chaninfo = ch.control_ch_num;
++				cierr = brcmf_fil_bsscfg_int_query(ifp,
++						"per_chan_info", &chaninfo);
++			}
++			if (!cierr) {
+ 				if (chaninfo & WL_CHAN_RADAR)
+ 					channel->flags |=
+ 						(IEEE80211_CHAN_RADAR |

@@ -13,7 +13,7 @@ It also documents the bootloader unlock (SPL downgrade, RSPL, HSPL) step by step
 > **Status (December 2026)**
 > - **Bootloader unlock**: complete and verified on a T8698. See [GUIDE.md](GUIDE.md).
 > - **Kernel and Starnet OS**: boot in the qemu-hd2 emulator by the same route the Mozart's bootloader uses, with display, keys, light, battery, charging and WiFi working.
-> - **First start on Mozart hardware (5 December 2026)**: the phone's bootloader took the image, and the kernel and Starnet OS started, with the screen and the battery reading working. Charging, WiFi and USB did not: the Mozart's radio side refuses every clock the kernel asks for, so the next step is setting the clocks directly. Throughout this repository, every result states whether it was seen on the phone or only in an emulator.
+> - **On Mozart hardware (five starts, 5 to 8 December 2026)**: the phone's bootloader takes the image, and the kernel and Starnet OS start. The Mozart's radio side refuses every clock the kernel asks for, so the kernel now sets them itself: **the phone charges, a PC enumerates it over USB at high speed and reads it over the cable, and the WiFi chip and its firmware answer.** Joining a WPA2 network still fails before the handshake; touch, sound, the light and the internal card do not work yet. Throughout this repository, every result states whether it was seen on the phone or only in an emulator.
 
 Built by Vereonix with Claude (Anthropic's AI model), which did most of the research, code and testing. AI agents picking this project up should start at [AGENTS.md](AGENTS.md).
 
@@ -34,11 +34,13 @@ The second and third images are from emulators. The home screen shows sample dat
 | Linux 7.1.6 kernel for the Mozart | Boots in qemu-hd2 | `kernel/` |
 | Loader (Windows CE header, started by HTC's SPL) | Works in qemu-hd2 | `kernel/shim.S` |
 | Flashable NBH (OS partition only) | **Flashed under HSPL and started on a Mozart** | `kernel/nbh.mjs` |
-| Kernel and Starnet OS on the Mozart | **Started on hardware**: screen and battery reading work; charging, WiFi and USB wait for the clocks | [AGENTS.md](AGENTS.md), "The first start on the phone" |
+| Kernel and Starnet OS on the Mozart | **Started on hardware, five times**: screen, battery reading, charging and USB work; the WiFi chip answers, a WPA2 join fails | [AGENTS.md](AGENTS.md), "The second to fifth starts" |
+| Clocks and pins set by the kernel (the radio side refuses them) | **Works on hardware**: I2C, SD 1, USB | `kernel/src/drivers/starnet/qsd8250-direct-clk.c` |
+| USB and the cable to a PC (read, push, update with no flash) | **Works on hardware**: enumerated at high speed, `report` read over it | `os/cable.c`, `cable/phone.mjs` |
 | Windows Phone ROM reader (NBH, IMGFS, XPRESS) | Reads all 4,669 files of the Orange UK 1.30 ROM | `kernel/nbh.mjs`, `kernel/imgfs.mjs` |
-| WiFi, BCM4329 with the phone's own 2010 firmware | Works in qemu-hd2 | `kernel/patches/` |
+| WiFi, BCM4329 with the phone's own 2010 firmware | Works in qemu-hd2. On hardware: the chip and firmware answer; a WPA2 join fails before the handshake | `kernel/patches/` |
 | WiFi power and interrupt pins (GPIO 127, 37) | From the ROM; works in qemu-hd2 against stand-ins | `kernel/src/` |
-| Charger (TI TPS65200) and battery (HTC DEX link) | From the ROM and datasheet; works in qemu-hd2 against stand-ins. On hardware: **the battery reads**; the charger waits for the I2C clock | `kernel/src/drivers/starnet/` |
+| Charger (TI TPS65200) and battery (HTC DEX link) | From the ROM and datasheet. **Works on hardware**: the battery reads, and it charges at 500 mA from a PC's port | `kernel/src/drivers/starnet/` |
 | Tilt sensor (behind HTC's MicroP chip) | From the ROM; works in qemu-hd2 against a stand-in | `kernel/src/drivers/starnet/` |
 | Boot diagnostics: screen marks before any console, radio-side timeout, lock screen report | Works in qemu-hd2 | `kernel/shim.S`, `kernel/patches/` |
 | Starnet OS | Works in its QEMU sandbox | `os/`, `sandbox/` |
@@ -52,6 +54,9 @@ The second and third images are from emulators. The home screen shows sample dat
 - **RSPL can halt on a black screen.** Remove the battery and run it again. The tool itself warns of this.
 - **The Linux QSD8250 pin driver** read bank 6's interrupt status from the wrong register, so GPIO 122 to 152 could never raise an interrupt. On the Mozart that includes the camera key. Fixed in `kernel/patches/pinctrl-qsd8250-bank6.patch`.
 - **The 2010 BCM4329 firmware uses an older protocol** than Linux's brcmfmac driver expects. `kernel/patches/brcmfmac-2010-firmware.patch` adds it without affecting newer firmware.
+- **The Mozart's radio side refuses every clock** the Linux kernel asks it for, though the HD2's says yes, so an HD2 emulator could never show it. The kernel writes the clock registers itself (`qsd8250-direct-clk.c`).
+- **A USB cable that charges may carry no data.** Two did; the phone was blamed for an evening. Try another cable before the board.
+- **Windows gives a two-port Linux serial gadget one COM port** unless it says it is a device of several functions (class EF/02/01): `kernel/patches/g-serial-composite.patch`.
 
 The full list is in [AGENTS.md](AGENTS.md), "Traps and fixes".
 
@@ -67,6 +72,7 @@ kernel/         The Mozart kernel: build machine, patches, drivers, loader and R
   patches/        Changes to upstream Linux files and to the qemu-hd2 emulator
   vm/             Scripts run inside the build machine (Alpine Linux in QEMU)
   moz/, tilt/     Emulator stand-ins for the Mozart's charger, battery, WiFi pins and tilt sensor
+cable/          The PC's side of the cable: read, drive and update the phone over USB (or WiFi)
 tools/windows/  USB driver installer for the phone, using Windows Update
 docs/images/    Photos and screenshots
 ```
@@ -75,7 +81,7 @@ docs/images/    Photos and screenshots
 
 - **ROM files or anything extracted from them**: HTC's ROMs, the WiFi firmware (`rtecdc1.bin`), its board settings (`nvram.txt`) and disassembly of HTC's drivers are not redistributable. [GUIDE.md](GUIDE.md) explains where to get each and how to extract what is needed from your own ROM with the tools here.
 - **Unlock tools.** The DFT RSPL and HSPL tool belongs to the Dark Forces Team; the guide links to their XDA thread.
-- **Built kernels or NBH files.** Build your own. A built image can contain a WiFi network's key.
+- **Built kernels or NBH files.** Build your own. A built image can contain a WiFi network's key and the cable's key.
 - **The Starnet server.** Starnet OS displays what a home server (the "station") sends it. That server is not part of this project; `sandbox/standin.mjs` implements the same plain-text protocol with sample data, so everything here runs on its own. The protocol is documented in [AGENTS.md](AGENTS.md), "The station protocol".
 
 ## Building

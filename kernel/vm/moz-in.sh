@@ -116,4 +116,21 @@ sleep 6; q screendump $R/3-full.ppm
 c=$(n 'charger: no cable'); p=$(n '^POWER [0-9]* BATTERY'); q qom-set /machine cable none
 upto 'charger: no cable' 45 $c; check "the cable out: noticed within 45 s" $?
 upto '^POWER [0-9]* BATTERY' 70 $p; check "Starnet OS is back on the battery" $?
+
+# 8 Dec, last as it ends the emulator: the power key (F12 here) held 11 s. Starnet OS shows its count from 3 s and
+# switches off at 10; the kernel asks DEX 0x14 first, as Windows does (dex-battery.c), which this stand-in refuses,
+# then proc_comm's POWER_DOWN, which the emulator's modem takes as the power going: it stops by itself. PS_HOLD, the
+# step after, is not reached here (the emulator would stop on it too: htcleo.c, pin 25)
+n 'switch off by DEX 0x14 and restart by pin 25' >/dev/null; check "the DEX driver took the switch off and restart (starnet,ps-hold-pin 25)" $?
+n 'power-key-off: holding .* 12 s' >/dev/null; check "the kernel's own 12 s switch off listens to the power key" $?
+q hold f12 11000
+upto 'POWER HELD: switching off at 10 s' 8 0; check "held 3 s: Starnet OS shows its count" $?
+sleep 1; q screendump $R/4-count.ppm
+upto 'starnet: switching off as Windows does: DEX 0x14' 12 0; check "held 10 s: Starnet OS switches off and the kernel asks DEX 0x14" $?
+k=0; while [ $k -lt 8 ] && ! grep -aq 'htcleo-dex: cmd 0x14 .*refused' $R/qemu.log; do sleep 1; k=$((k+1)); done
+m 'htcleo-dex: cmd 0x14 .*refused' >/dev/null; check "the DEX command went to the radio side as 0x14 (refused by this stand-in)" $?
+upto 'still on after DEX 0x14 (it said no); asking proc_comm' 8 0; check "a no taken in time, then proc_comm's POWER_DOWN" $?
+k=0; while [ $k -lt 15 ] && kill -0 $P 2>/dev/null; do sleep 1; k=$((k+1)); done
+! kill -0 $P 2>/dev/null; check "the emulator stopped: switched off ($k s after)" $?
+[ "$(grep -ac 'scheduling while atomic\|BUG:\|Kernel panic' $R/uart1.log)" = 0 ]; check "no BUG, panic or sleep with interrupts off on the way down" $?
 finish

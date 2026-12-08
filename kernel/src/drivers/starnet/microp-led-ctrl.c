@@ -11,6 +11,11 @@
  * are asked for, as the chip can show only one.
  *
  * Not proved on the Mozart: that its chip is at the HD2's address and takes this command.
+ *
+ * 6 Dec: the Mozart's MicroP refused it at the third start on the phone (an I2C bus error, -5, at every ask, and the
+ * LED core said so again at every change). Now three refusals in a row and the driver says so once and asks no more,
+ * telling the LED core all is well, so the kernel's log keeps room for what matters. The Mozart's own light command is
+ * still to be read from its ROM (AllLedMgr, OEM_Misc).
  */
 #include <linux/i2c.h>
 #include <linux/leds.h>
@@ -26,15 +31,30 @@ struct mled {
 	struct led_classdev green, amber;
 	struct mutex lock;
 	u8 g, a;
+	u8 refused;	/* refusals in a row; at GIVE_UP nothing more is sent */
 };
+
+#define GIVE_UP 3
 
 static int mled_send(struct mled *m)
 {
 	static const u8 green[] = { 0, 1, 3, 4 }, amber[] = { 0, 2, 5, 5 };
 	u8 buf[3] = { MICROP_I2C_WCMD_LED_CTRL, 0, m->g ? green[m->g] : amber[m->a] };
-	int r = i2c_master_send(m->client, buf, sizeof(buf));
+	int r;
 
-	return r == sizeof(buf) ? 0 : r < 0 ? r : -EIO;
+	if (m->refused >= GIVE_UP)
+		return 0;
+	r = i2c_master_send(m->client, buf, sizeof(buf));
+	r = r == sizeof(buf) ? 0 : r < 0 ? r : -EIO;
+	if (!r) {
+		m->refused = 0;
+		return 0;
+	}
+	if (++m->refused < GIVE_UP)
+		return r;
+	dev_warn(&m->client->dev, "the MicroP refused the light command 0x%02x %d times in a row (%d): no more is asked of it\n",
+		 MICROP_I2C_WCMD_LED_CTRL, GIVE_UP, r);
+	return 0;
 }
 
 static int mled_set(struct mled *m, u8 *which, u8 how)

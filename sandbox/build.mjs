@@ -4,6 +4,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import zlib from 'node:zlib';
+import crypto from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
@@ -11,7 +12,7 @@ export const TOOLS = process.env.STARNET_OS_TOOLS || 'C:/StarnetOS-tools';
 export const OUT = path.join(TOOLS, 'out');
 const here = path.dirname(fileURLToPath(import.meta.url));
 const WANT = ['virtio_mmio', 'virtio-gpu', 'virtio_input', 'evdev', 'virtio_net', 'virtio_snd'];
-const WANT_WIFI = [...WANT, 'virtio_blk', 'af_packet', 'ccm', 'ctr', 'cmac', 'gcm', 'mac80211_hwsim', 'leds-gpio', 'ledtrig-timer', 'uinput'];
+const WANT_WIFI = [...WANT, 'virtio_blk', 'af_packet', 'ccm', 'ctr', 'cmac', 'gcm', 'mac80211_hwsim', 'leds-gpio', 'ledtrig-timer', 'uinput', 'virtio_console'];      // virtio_console: the cable's line in (5 Dec); the plain kernel has it built in
 
 // The drivers in the order they must go in: what each one needs before it.
 function modules(kernel, want) {
@@ -46,15 +47,19 @@ export function build() {
   if (r.stderr) console.log(r.stderr.trim());
   if (r.status) throw new Error('the compiler said no');
   };
-  compile(init, '../os/os.c', '../os/wifi.c', '../os/sound.c', '../os/light.c'); compile(path.join(OUT, 'air'), 'air.c');
+  compile(init, '../os/os.c', '../os/wifi.c', '../os/sound.c', '../os/light.c', '../os/cable.c'); compile(path.join(OUT, 'air'), 'air.c');
   const mods = modules('alpine-kernel', WANT), dir = (name) => ({ name, mode: 0o40755 });
-  const image = cpio([dir('dev'), dir('proc'), dir('sys'), dir('mods'), { name: 'dev/console', mode: 0o20600, major: 5, minor: 1 },
+  // the cable over WiFi's key (6 Dec, os/cable.c): a test key of the sandbox's own, made once, never the phone's
+  // (kbuild\secret\cable.key); phone.mjs --key names it for a test
+  const testKey = path.join(OUT, 'cable-test.key'); if (!fs.existsSync(testKey)) fs.writeFileSync(testKey, crypto.randomBytes(32).toString('hex') + '\n');
+  const keyFiles = [dir('etc'), dir('etc/starnet'), { name: 'etc/starnet/cable-key', mode: 0o100600, data: fs.readFileSync(testKey) }];
+  const image = cpio([dir('dev'), dir('proc'), dir('sys'), dir('mods'), ...keyFiles, { name: 'dev/console', mode: 0o20600, major: 5, minor: 1 },
     { name: 'init', mode: 0o100755, data: fs.readFileSync(init) }, { name: 'mods/list', mode: 0o100644, data: Buffer.from(mods.map(m => m.name).join('\n') + '\n') },
     ...mods.map(m => ({ name: 'mods/' + m.name, mode: 0o100644, data: m.data }))]);
   fs.writeFileSync(path.join(OUT, 'initrd.gz'), zlib.gzipSync(image, { level: 9 }));
   // the WiFi sandbox: another kernel, the pretend air, and a real access point with its libraries
   const wm = modules('alpine-lts', WANT_WIFI), ap = f => fs.readFileSync(path.join(TOOLS, 'alpine-ap', f)), file = (name, data, mode = 0o100755) => ({ name, mode, data: Buffer.from(data) });
-  const wifi = cpio([...['dev', 'proc', 'sys', 'mods', 'sandbox', 'lib', 'usr', 'usr/lib', 'usr/sbin'].map(dir), { name: 'dev/console', mode: 0o20600, major: 5, minor: 1 }, file('init', fs.readFileSync(init)), file('sandbox/air', fs.readFileSync(path.join(OUT, 'air'))),
+  const wifi = cpio([...['dev', 'proc', 'sys', 'mods', 'sandbox', 'lib', 'usr', 'usr/lib', 'usr/sbin'].map(dir), ...keyFiles, { name: 'dev/console', mode: 0o20600, major: 5, minor: 1 }, file('init', fs.readFileSync(init)), file('sandbox/air', fs.readFileSync(path.join(OUT, 'air'))),
     file('sandbox/list', wm.map(m => m.name + (m.name === 'mac80211_hwsim.ko' ? ' radios=4' : '')).join('\n') + '\n'), ...wm.map(m => file('mods/' + m.name, m.data)),
     file('lib/ld-musl-armhf.so.1', ap('lib/ld-musl-armhf.so.1')), file('usr/sbin/hostapd', ap('usr/sbin/hostapd')), file('usr/lib/libcrypto.so.3', ap('usr/lib/libcrypto.so.3')), file('usr/lib/libssl.so.3', ap('usr/lib/libssl.so.3')),
     file('lib/libc.musl-armv7.so.1', ap('lib/ld-musl-armhf.so.1')), file('usr/lib/libnl-3.so.200', ap('usr/lib/libnl-3.so.200.26.0')), file('usr/lib/libnl-genl-3.so.200', ap('usr/lib/libnl-genl-3.so.200.26.0')),

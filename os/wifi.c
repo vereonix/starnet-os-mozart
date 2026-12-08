@@ -71,6 +71,7 @@ static void hmKey(struct hm *h, const u8 *k, int n) {     // the half done state
   shaInit(&h->i); shaAdd(&h->i, a, 64); shaInit(&h->o); shaAdd(&h->o, b, 64);
 }
 static void hmac(const struct hm *h, const void *d, int n, u8 *o) { struct sha s = h->i; u8 t[20]; shaAdd(&s, d, n); shaEnd(&s, t); s = h->o; shaAdd(&s, t, 20); shaEnd(&s, o); }
+void wifi_hmac_sha1(const unsigned char *key, int kn, const void *d, int n, unsigned char out[20]) { struct hm h; hmKey(&h, key, kn); hmac(&h, d, n, out); }
 static void pmkOf(const char *pass, const char *ssid, u8 *pmk) {
   struct hm h; hmKey(&h, (const u8 *)pass, strlen(pass)); int sl = strlen(ssid); u8 salt[36], u[20], t[20];
   memcpy(salt, ssid, sl); salt[sl] = salt[sl + 1] = salt[sl + 2] = 0;

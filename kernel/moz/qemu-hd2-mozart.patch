@@ -17,12 +17,20 @@ And, on its own switch (-M htcleo,pcom=notready or pcom=noanswer, with or withou
 not speak proc_comm, as the Mozart's may not. notready: its status word (shared memory + 0x14) never says ready.
 noanswer: it says ready and then answers no command (the doorbell, A2M 6, rings nobody). For the kernel's time limit
 on proc_comm (patches/msm-proc_comm-timeout.patch) and the marks on the bootloader's screen; the test is vm/dark-in.sh.
+And pcom=refuses (5 Dec, after the Mozart's first start): the radio side as the Mozart's really was, ready and
+marking every command done, but saying no (status FAIL) to every clock command (20 to 29, 46 to 82, 93 to 97, 108 to
+118) and every pin one (19, 32, 33, 37, 83 to 86), each logged (htcleo-pcom: no to command ...); the rest goes to the
+modem as before. In that mode the kernel sets its own clocks and pins (drivers/starnet/qsd8250-direct-clk.c,
+patches/pinctrl-qsd8250-direct.patch), so the words they write are logged too: the clock controller's enables and
+the I2C, SD 1 and 2 and USB clock words (htcleo-clkctl: ...), each pin set through a pin setup block's PAGE and
+CONFIG words and each owner word (htcleo-tlmm: ...). And PLL1 is given 768 MHz (L 40), the rate the HD2's own
+Android made its SD clocks from (clock-wince.c), where the emulator has 787.2 MHz. The test is vm/refuse-in.sh.
 These are models of what the Mozart's ROM and TI's datasheet say, not the phone.
 Applied only to a copy of the emulator by vm/moz-in.sh, never to /src/qemu-hd2.
 
 diff -u -r a/src/qemu/hw/arm/htcleo/htcleo.c b/src/qemu/hw/arm/htcleo/htcleo.c
 --- a/src/qemu/hw/arm/htcleo/htcleo.c	2026-12-04 19:03:07.144416600 +0000
-+++ b/src/qemu/hw/arm/htcleo/htcleo.c	2026-12-04 23:39:49.411555200 +0000
++++ b/src/qemu/hw/arm/htcleo/htcleo.c	2026-12-06 01:40:13.156353300 +0000
 @@ -18,6 +18,7 @@
  #include "qemu/osdep.h"
  #include "qemu/units.h"
@@ -31,7 +39,7 @@ diff -u -r a/src/qemu/hw/arm/htcleo/htcleo.c b/src/qemu/hw/arm/htcleo/htcleo.c
  #include "qemu/error-report.h"
  #include "qemu/timer.h"
  #include "qapi/error.h"
-@@ -97,6 +98,22 @@
+@@ -97,6 +98,25 @@
      DeviceState *wifi;
      DeviceState *adm, *bt;
      I2CSlave *gauge;
@@ -47,14 +55,17 @@ diff -u -r a/src/qemu/hw/arm/htcleo/htcleo.c b/src/qemu/hw/arm/htcleo/htcleo.c
 +     * pcom=notready or pcom=noanswer: a radio side that does not speak
 +     * proc_comm, as the Mozart's may not.  notready: its status word never
 +     * says ready.  noanswer: it says ready and then answers no command.
++     * refuses (5 Dec): the Mozart's as it was at its first start, ready and
++     * answering, but no to every clock and pin command.
 +     */
-+    int pcom;                   /* 0 answers, 1 notready, 2 noanswer */
++    int pcom;                   /* 0 answers, 1 notready, 2 noanswer, 3 refuses */
++    uint32_t tlmm_page[2];      /* refuses: the pin each pin setup block was last paged to */
 +    I2CSlave *tps;
 +    uint32_t batt_temp_raw;     /* the thermistor's ADC value, 2048 is 25 C */
      int cable;                  /* CABLE_NONE / CABLE_USB / CABLE_AC */
      bool keys[HD2_NKEYS];
      QemuInputHandlerState *kbd;
-@@ -204,14 +221,73 @@
+@@ -204,14 +224,73 @@
  {
      HtcleoMachineState *s = opaque;
  
@@ -130,7 +141,7 @@ diff -u -r a/src/qemu/hw/arm/htcleo/htcleo.c b/src/qemu/hw/arm/htcleo/htcleo.c
  }
  
  static void htcleo_fm_audio(void *opaque, int16_t *buf, int frames)
-@@ -243,6 +319,13 @@
+@@ -243,6 +322,13 @@
      if (!s->gauge) {
          return;
      }
@@ -144,7 +155,7 @@ diff -u -r a/src/qemu/hw/arm/htcleo/htcleo.c b/src/qemu/hw/arm/htcleo/htcleo.c
      if (s->cable != CABLE_NONE &&
          msm_gpio_get_output(s->gpio, HTCLEO_GPIO_BATTERY_CHARGER_ENABLE) == 0) {
          bool fast = msm_gpio_get_output(s->gpio,
-@@ -267,15 +350,16 @@
+@@ -267,15 +353,16 @@
  static void htcleo_gpio_out(void *opaque, int pin, int level)
  {
      HtcleoMachineState *s = opaque;
@@ -163,7 +174,7 @@ diff -u -r a/src/qemu/hw/arm/htcleo/htcleo.c b/src/qemu/hw/arm/htcleo/htcleo.c
      }
      if ((pin == HTCLEO_GPIO_BT_SHUTDOWN_N || pin == HTCLEO_GPIO_BT_RESET_N ||
           pin == -1) && s->bt) {
-@@ -592,6 +676,18 @@
+@@ -592,6 +679,18 @@
          /* AMSS has been running since power-on and owns shared memory */
          msm_modem_boot(MSM_MODEM(s->modem));
      }
@@ -182,10 +193,100 @@ diff -u -r a/src/qemu/hw/arm/htcleo/htcleo.c b/src/qemu/hw/arm/htcleo/htcleo.c
      htcleo_set_vbus(s, true);
  
      if (s->fw_data) {
-@@ -929,6 +1025,16 @@
+@@ -700,6 +799,82 @@
+ }
+ 
+ /*
++ * pcom=refuses (Starnet, 5 Dec 2026): the HTC 7 Mozart's radio side as its
++ * first start showed it.  It says ready and marks every command done, but its
++ * answer to every clock command (the CLKCTL_RPC ones, 20 to 29 and 108 to
++ * 118, and the CLK_REGIME_SEC ones, 46 to 82 and 93 to 97) and every pin one
++ * (19, 32, 33, 37, 83 to 86) is no (status FAIL); anything else goes to the
++ * modem as before.  So the kernel must set its clocks and pins itself, and
++ * what it writes is logged: htcleo-clkctl for the clock controller's words
++ * Starnet's clock driver writes, htcleo-tlmm for each pin set in a pin setup
++ * block (its PAGE and CONFIG words) and each owner word.
++ */
++static bool htcleo_pcom_refused(uint32_t cmd)
++{
++    return (cmd >= 19 && cmd <= 29) || cmd == 32 || cmd == 33 || cmd == 37 ||
++           (cmd >= 46 && cmd <= 86) || (cmd >= 93 && cmd <= 97) ||
++           (cmd >= 108 && cmd <= 118);
++}
++
++static void htcleo_pcom_ring(void *opaque, int n, int level)
++{
++    HtcleoMachineState *s = opaque;
++    uint8_t *pc = (uint8_t *)memory_region_get_ram_ptr(MACHINE(s)->ram) +
++                  MSM_SHARED_RAM_PHYS;
++    uint32_t cmd = ldl_le_p(pc);
++
++    if (level && htcleo_pcom_refused(cmd)) {
++        qemu_log("htcleo-pcom: no to command %u (0x%x)\n", cmd, ldl_le_p(pc + 8));
++        stl_le_p(pc + 0x04, 4);         /* APP_STATUS: PCOM_CMD_FAIL */
++        stl_le_p(pc + 0x00, 1);         /* APP_COMMAND: PCOM_CMD_DONE */
++        return;
++    }
++    qemu_set_irq(qdev_get_gpio_in_named(s->modem, "a2m", 6), level);
++}
++
++static void htcleo_tlmm_log(HtcleoMachineState *s, int block, hwaddr off,
++                            uint32_t val)
++{
++    hwaddr page = block ? 0x410 : 0x40;
++
++    if (off == page) {
++        s->tlmm_page[block] = val;
++    } else if (off == page + 4) {
++        qemu_log("htcleo-tlmm: pin %u config 0x%03x (pull %u, function %u, "
++                 "%u mA)\n", s->tlmm_page[block], val, val & 3,
++                 (val >> 2) & 0xf, ((val >> 6) & 7) * 2 + 2);
++    } else if (block ? off == 0x504 : (off >= 0x110 && off <= 0x128)) {
++        qemu_log("htcleo-tlmm: owner 0x%08x = 0x%08x\n",
++                 (uint32_t)((block ? 0xA8F00000 : 0xA8E00000) + off), val);
++    }
++}
++
++static void htcleo_tlmm1_write(void *opaque, hwaddr off, uint32_t val)
++{
++    htcleo_tlmm_log(opaque, 0, off, val);
++}
++
++static void htcleo_tlmm2_write(void *opaque, hwaddr off, uint32_t val)
++{
++    htcleo_tlmm_log(opaque, 1, off, val);
++}
++
++static void htcleo_clkctl_write(void *opaque, hwaddr off, uint32_t val)
++{
++    static const struct { hwaddr off; const char *name; } watched[] = {
++        { 0x000, "GLBL_CLK_ENA" }, { 0x220, "GLBL_CLK_ENA_2" },
++        { 0x064, "I2C_NS" }, { 0x0a0, "SDC1_MD" }, { 0x0a4, "SDC1_NS" },
++        { 0x0a8, "SDC2_MD" }, { 0x0ac, "SDC2_NS" }, { 0x3e8, "USB_HS_NS" },
++    };
++
++    for (size_t i = 0; i < ARRAY_SIZE(watched); i++) {
++        if (watched[i].off == off) {
++            qemu_log("htcleo-clkctl: %s = 0x%08x\n", watched[i].name, val);
++        }
++    }
++}
++
++/*
+  * Bus master halt / clock control (0xA8200000; FSBL halts one master and
+  * MAGLDR another before taking the modem over):
+  *   +0x3300 + 4n  bit 0 requests a halt of master n, bit 1 acknowledges it
+@@ -929,6 +1104,23 @@
              }
              continue;
          }
++        if (s->pcom == 3 && i == 6) {
++            /* proc_comm's doorbell rings the stand-in first: no to clocks
++             * and pins, the rest on to the modem */
++            qdev_connect_gpio_out_named(s->csr, "a2m", i,
++                    qemu_allocate_irq(htcleo_pcom_ring, s, 0));
++            continue;
++        }
 +        if (s->pcom && i == 6) {
 +            /* proc_comm's doorbell rings nobody */
 +            continue;
@@ -199,7 +300,48 @@ diff -u -r a/src/qemu/hw/arm/htcleo/htcleo.c b/src/qemu/hw/arm/htcleo/htcleo.c
          qdev_connect_gpio_out_named(s->csr, "a2m", i,
                                      qdev_get_gpio_in_named(s->modem, "a2m", i));
      }
-@@ -1214,6 +1320,14 @@
+@@ -1107,6 +1299,15 @@
+         }
+     }
+     msm_regfile_force(s->clkctl, 0x84, 0x1, 0);        /* GRP_NS status */
++    if (s->pcom == 3) {
++        /* the kernel sets its own clocks: log what it writes, and give PLL1
++         * the 768 MHz the HD2's own Android made its SD rates from
++         * (clock-wince.c), which Starnet's clock driver checks before it
++         * uses PLL1 at all */
++        s->clkctl->write_hook = htcleo_clkctl_write;
++        s->clkctl->hook_opaque = s;
++        msm_regfile_preset(s->clkctl, 0x320 + 4, 40);
++    }
+ 
+     /* Scorpion PLL: running at 998.4 MHz (L = 26), never busy */
+     s->scpll = htcleo_regfile("msm-scpll", 0xA8800000, 0x1000);
+@@ -1115,9 +1316,21 @@
+     msm_regfile_force(s->scpll, 0x18, 0, 0x3);         /* STATUS idle */
+ 
+     s->tcsr = htcleo_regfile("msm-tcsr", MSM_TCSR_PHYS, 0x1000);
+-    htcleo_regfile("msm-gpiocfg1", MSM_GPIOCFG1_PHYS, 0x1000)->read_hook =
+-        tlmm_read_hook;
+-    htcleo_regfile("msm-gpiocfg2", MSM_GPIOCFG2_PHYS, 0x1000);
++    {
++        MsmRegfileState *c1 = htcleo_regfile("msm-gpiocfg1", MSM_GPIOCFG1_PHYS,
++                                             0x1000);
++        MsmRegfileState *c2 = htcleo_regfile("msm-gpiocfg2", MSM_GPIOCFG2_PHYS,
++                                             0x1000);
++
++        c1->read_hook = tlmm_read_hook;
++        if (s->pcom == 3) {
++            /* the kernel sets its own pins: log each one */
++            c1->write_hook = htcleo_tlmm1_write;
++            c1->hook_opaque = s;
++            c2->write_hook = htcleo_tlmm2_write;
++            c2->hook_opaque = s;
++        }
++    }
+     htcleo_regfile("msm-clk-ctl-sh2", MSM_CLK_CTL_SH2_PHYS, 0x1000);
+     htcleo_regfile("msm-ssbi", MSM_SSBI_PHYS, 0x1000);
+     htcleo_regfile("msm-ebi1-ctl", 0xA8300000, 0x100000)->read_hook =
+@@ -1214,6 +1427,14 @@
          s->gauge = i2c_slave_create_simple(bus, TYPE_HTCLEO_GAUGE, 0x26);
          object_property_add_alias(OBJECT(machine), "battery-capacity",
                                    OBJECT(s->gauge), "capacity");
@@ -214,11 +356,12 @@ diff -u -r a/src/qemu/hw/arm/htcleo/htcleo.c b/src/qemu/hw/arm/htcleo/htcleo.c
          dev = DEVICE(i2c_slave_create_simple(bus, TYPE_HTCLEO_AKM, 0x1C));
          qdev_connect_gpio_out_named(dev, "irq", 0,
                                      qemu_allocate_irq(htcleo_akm_irq, s, 0));
-@@ -1319,6 +1433,34 @@
+@@ -1319,6 +1540,35 @@
      return HTCLEO_MACHINE(obj)->modem_trace;
  }
  
-+static const char *const pcom_names[] = { "answers", "notready", "noanswer" };
++static const char *const pcom_names[] = { "answers", "notready", "noanswer",
++                                          "refuses" };
 +
 +static char *htcleo_get_pcom(Object *obj, Error **errp)
 +{
@@ -233,7 +376,7 @@ diff -u -r a/src/qemu/hw/arm/htcleo/htcleo.c b/src/qemu/hw/arm/htcleo/htcleo.c
 +            return;
 +        }
 +    }
-+    error_setg(errp, "pcom must be answers, notready or noanswer");
++    error_setg(errp, "pcom must be answers, notready, noanswer or refuses");
 +}
 +
 +static bool htcleo_get_mozart(Object *obj, Error **errp)
@@ -249,7 +392,7 @@ diff -u -r a/src/qemu/hw/arm/htcleo/htcleo.c b/src/qemu/hw/arm/htcleo/htcleo.c
  static void htcleo_set_modem_trace(Object *obj, bool v, Error **errp)
  {
      HTCLEO_MACHINE(obj)->modem_trace = v;
-@@ -1402,6 +1544,18 @@
+@@ -1402,6 +1652,19 @@
                                htcleo_set_panel, NULL, NULL);
      object_class_property_set_description(oc, "panel",
                                            "LCD panel fitted: sharp or auo");
@@ -257,8 +400,9 @@ diff -u -r a/src/qemu/hw/arm/htcleo/htcleo.c b/src/qemu/hw/arm/htcleo/htcleo.c
 +                                  htcleo_set_pcom);
 +    object_class_property_set_description(oc, "pcom",
 +        "Starnet's stand-in for a radio side that does not speak proc_comm: "
-+        "answers (default), notready (never says ready) or noanswer (says "
-+        "ready, answers no command)");
++        "answers (default), notready (never says ready), noanswer (says "
++        "ready, answers no command) or refuses (answers, but no to every "
++        "clock and pin command, as the Mozart's did)");
 +    object_class_property_add_bool(oc, "mozart", htcleo_get_mozart,
 +                                   htcleo_set_mozart);
 +    object_class_property_set_description(oc, "mozart",

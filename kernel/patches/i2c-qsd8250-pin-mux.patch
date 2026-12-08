@@ -1,0 +1,45 @@
+Starnet (8 Dec 2026): the Leo kernel's QSD8250 I2C driver switched its two pins the wrong way round. Its
+msm_i2c_set_gpio_mux(dev, 1), "to I2C", asked the radio side (proc_comm's TLMM_CONFIG_EX) for function 0, a plain
+pin, as an output at 8 mA, and (dev, 0) for function 1, the I2C controller; HTC's own board files have 1 for I2C
+and 0 for a plain pin. Probe asked for 0, so it came out right by chance; the bus recovery, which asks for a plain
+pin first, clocks the bus free by hand and then asks for I2C, ended with both pins plain outputs driven low.
+On the HTC 7 Mozart the radio side does as asked for these two pins (95 and 96), so once one recovery had run the
+bus was dead for good: "timed out waiting for bus not-busy", "bus still busy after recovery, status 0xaf00" every
+try (about five a second while the tilt sensor was read), the charger chip "did not answer", the charger UNKNOWN.
+Read over the cable on 8 Dec: pin 95's and 96's setup word 0xc0 (function 0, 8 mA), their output enable on, both
+low. Now 1 is I2C and 0 a plain pin, and probe asks for 1, which sends the radio side the same words as before.
+Applied by kernel/vm/kernel-in.sh, last in its list.
+
+--- a/drivers/i2c/busses/i2c-qsd8250.c	2026-12-08 12:33:34.140757300 +0000
++++ b/drivers/i2c/busses/i2c-qsd8250.c	2026-12-08 12:36:55.255928400 +0000
+@@ -222,11 +222,20 @@
+ 	return IRQ_HANDLED;
+ }
+ 
++/*
++ * Starnet (8 Dec 2026): the two ways were the wrong way round. Function 1 is the I2C controller on the pins and
++ * function 0 a plain pin, as HTC's own board files have it (htcleo's i2c gpio config: 1 for I2C, 0 for GPIO), so
++ * asked for I2C this gave a plain pin driven low, and the bus recovery, which asks for a plain pin first and I2C
++ * after, left the bus held low for good. On the HTC 7 Mozart the radio side does as asked for pins 95 and 96, and
++ * once one recovery had run the bus was dead: "bus still busy after recovery, status 0xaf00" every try, the charger
++ * and the tilt sensor gone; read over the cable that day, pin 95's and 96's setup word 0xc0 (function 0, 8 mA), both
++ * driven low. Probe now asks for I2C, as it meant to.
++ */
+ static void msm_i2c_set_gpio_mux(struct msm_i2c_dev *dev, int mux_to_i2c)
+ {
+ 	int ret_scl, ret_sda;
+ 
+-	if (mux_to_i2c) {
++	if (!mux_to_i2c) {
+ 		ret_scl = pcom_gpio_tlmm_config(MSM_GPIO_CFG(dev->pin_scl, 0, MSM_GPIO_CFG_OUTPUT,
+ 							       MSM_GPIO_CFG_NO_PULL, MSM_GPIO_CFG_8MA), 0);
+ 		ret_sda = pcom_gpio_tlmm_config(MSM_GPIO_CFG(dev->pin_sda, 0, MSM_GPIO_CFG_OUTPUT,
+@@ -450,7 +459,7 @@
+ 	if (of_property_read_u32(devnode->of_node, "clock-frequency", &clock_freq))
+ 		clock_freq = MSM_I2C_DEFAULT_CLK_HZ;
+ 
+-	msm_i2c_set_gpio_mux(dev, 0);
++	msm_i2c_set_gpio_mux(dev, 1);
+ 
+ 	ret = clk_prepare_enable(dev->clk);
+ 	if (ret)

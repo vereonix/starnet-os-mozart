@@ -1,0 +1,52 @@
+Starnet (6 Dec 2026): the USB cable taken as always in on the HTC 7 Mozart (drivers/usb/chipidea/ci_hdrc_msm.c).
+At the second start on the phone (the NBH of 6 Dec 03:26, filmed by Vereonix) the USB controller came up and g_serial
+bound to it ("g_serial gadget.0: g_serial ready", no PHY error), yet the build PC saw nothing: no device, not even one
+that failed. Chipidea pulls D+ up only once it sees VBUS, read from OTGSC's B session valid, which the PHY sets; and
+on the Mozart the radio side senses the cable, not the PHY: its Windows USB driver (qualcomm_usbfn.dll) hears of
+the cable from there over ONCRPC (sio_usb_cable_connect, sio_usb_cable_disconnect), and its DEX driver has DEX_VBUS.
+So with a DT boolean, starnet,vbus-always, the controller is treated as not OTG with VBUS forced on
+(CI_HDRC_DUAL_ROLE_NOT_OTG, CI_HDRC_FORCE_VBUS_ACTIVE_ALWAYS, both mainline flags), and the link's session valid is
+set by software (HS_PHY_SESS_VLD_CTRL_EN and USBCMD bit 25), as mainline already does when an extcon gives VBUS.
+Only the Mozart's tree has the line; without it nothing changes, so the HD2 trees are as before. A cable out with
+the pull-up on costs nothing: there is no host to see it. Applied by kernel/vm/kernel-in.sh.
+
+--- a/drivers/usb/chipidea/ci_hdrc_msm.c	2026-12-06 11:23:44.782469400 +0000
++++ b/drivers/usb/chipidea/ci_hdrc_msm.c	2026-12-06 11:24:10.007374200 +0000
+@@ -42,6 +42,7 @@
+ 	struct reset_controller_dev rcdev;
+ 	bool secondary_phy;
+ 	bool hsic;
++	bool vbus_always;	/* Starnet: the cable taken as always in (starnet,vbus-always) */
+ 	void __iomem *base;
+ };
+ 
+@@ -114,7 +115,8 @@
+ 			hw_write_id_reg(ci, HS_PHY_GENCONFIG_2,
+ 					HS_PHY_ULPI_TX_PKT_EN_CLR_FIX, 0);
+ 
+-		if (!IS_ERR(ci->platdata->vbus_extcon.edev) || ci->role_switch) {
++		/* Starnet: with the cable taken as always in, the link's session valid is set here too, as for extcon */
++		if (!IS_ERR(ci->platdata->vbus_extcon.edev) || ci->role_switch || msm_ci->vbus_always) {
+ 			hw_write_id_reg(ci, HS_PHY_GENCONFIG_2,
+ 					HS_PHY_SESS_VLD_CTRL_EN,
+ 					HS_PHY_SESS_VLD_CTRL_EN);
+@@ -192,6 +194,19 @@
+ 			  CI_HDRC_OVERRIDE_PHY_CONTROL;
+ 	ci->pdata.notify_event = ci_hdrc_msm_notify_event;
+ 
++	/*
++	 * Starnet (6 Dec 2026): on the HTC 7 Mozart the radio side senses the USB cable, not this PHY: Windows' own USB
++	 * driver hears of it from there (sio_usb_cable_connect over ONCRPC), a link this kernel does not have. Left to
++	 * OTGSC's B session valid, the gadget was bound ("g_serial ready") but never connected, and the build PC saw no device
++	 * at all. With starnet,vbus-always the cable is taken as always in: the controller treated as not OTG, VBUS
++	 * forced on, and the link's session valid set by software as it is for extcon. No such line, no change.
++	 */
++	if (of_property_read_bool(pdev->dev.of_node, "starnet,vbus-always")) {
++		ci->vbus_always = true;
++		ci->pdata.flags |= CI_HDRC_DUAL_ROLE_NOT_OTG | CI_HDRC_FORCE_VBUS_ACTIVE_ALWAYS;
++		dev_info(&pdev->dev, "USB cable taken as always in (the radio side senses it, not this PHY)\n");
++	}
++
+ 	reset = devm_reset_control_get_shared(&pdev->dev, "core");
+ 	if (IS_ERR(reset))
+ 		return PTR_ERR(reset);

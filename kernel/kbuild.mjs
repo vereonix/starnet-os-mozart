@@ -10,6 +10,7 @@ import os from 'node:os';
 import path from 'node:path';
 import http from 'node:http';
 import zlib from 'node:zlib';
+import crypto from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
@@ -137,6 +138,15 @@ function serve(job, state) {
       // disk (kbuild\secret\wifi.blk: it holds the network's key, so never the share). KBUILD_WIFI_BLOCK names
       // another block (a test network), or "none" to build with no network in it.
       if (q.method === 'GET' && u === '/secret/wifi') { const f = process.env.KBUILD_WIFI_BLOCK || path.join(KB, 'secret/wifi.blk'); return f !== 'none' && fs.existsSync(f) && fs.statSync(f).size === 512 ? send(200, fs.readFileSync(f)) : send(404, 'none'); }
+      // The cable over WiFi's key (6 Dec, os/cable.c): 32 random bytes as 64 hex digits, made here once, on this
+      // PC's own disk (kbuild\secret\cable.key, never the share), and kept: cable/phone.mjs proves it to the phone.
+      // KBUILD_CABLE_KEY names another key file (a test), or "none" to build with no WiFi way in.
+      if (q.method === 'GET' && u === '/secret/cable') {
+        const f = process.env.KBUILD_CABLE_KEY || path.join(KB, 'secret/cable.key');
+        if (f === 'none') return send(404, 'none');
+        if (!fs.existsSync(f)) { fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, crypto.randomBytes(32).toString('hex') + '\n'); console.log('a new cable key made: ' + f); }
+        const k = fs.readFileSync(f, 'utf8').trim(); return /^[0-9a-f]{64}$/i.test(k) ? send(200, k + '\n') : send(404, 'not a key');
+      }
       // Code taken from the Mozart's own ROM to be disassembled (3 Dec): only what is laid in kbuild\rom.
       if (q.method === 'GET' && (m = /^\/rom\/([A-Za-z0-9._-]+)$/.exec(u))) { const f = path.join(KB, 'rom', m[1]); return fs.existsSync(f) ? send(200, fs.readFileSync(f)) : send(404, 'no file'); }
       if (q.method === 'POST' && (m = /^\/up\/([A-Za-z0-9._-]+)$/.exec(u))) {

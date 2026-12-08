@@ -1,0 +1,45 @@
+Starnet (5 Dec 2026): the Leo kernel's proc_comm USB reset (drivers/reset/reset-qcom-pcom.c) takes the radio side's
+no as done. The USB controller's driver (ci_hdrc_msm, named msm_hsusb) and its PHY ask this reset first, before any
+clock, and it asks the radio side to assert and release the USB link's and PHY's resets (CLK_REGIME_SEC_RESET_ASSERT
+and _DEASSERT, 47 and 48, for resets 37 and 34). The HTC 7 Mozart's radio side says no to it as to every clock and
+pin, and that no ended the controller's probe with -5 at the first start (5 Dec), so the phone showed no USB device
+on the build PC. Found in qemu-hd2 with the stand-in radio side that says no (moz/qemu-hd2-mozart.patch, pcom=refuses,
+vm/refuse-in.sh): with every clock set by the kernel, USB still failed here, the radio side's tenth no being 47. The
+reset is an extra: the controller resets itself (chipidea's USBCMD reset) and its PHY is reset over ULPI, and the
+Mozart's own bootloader drives USB with no reset of this kind (spl.bin, read 5 Dec). So a no is said once and taken
+as done, and the radio side is not asked again; /sys/module/reset_qcom_pcom/parameters/radio_said_no says so. A yes
+is used as before, so the HD2 is unchanged. Applied by kernel/vm/kernel-in.sh.
+
+--- a/drivers/reset/reset-qcom-pcom.c	2026-12-06 02:43:23.504592400 +0000
++++ b/drivers/reset/reset-qcom-pcom.c	2026-12-06 02:46:24.006288700 +0000
+@@ -34,14 +34,28 @@
+ 	return msm_proc_comm(PCOM_CLK_REGIME_SEC_RESET_DEASSERT, &num, NULL);
+ }
+ 
++/*
++ * Starnet (5 Dec 2026): the HTC 7 Mozart's radio side says no to this reset, as to every clock and pin, and its
++ * no ended the USB controller's probe (-5 at the first start). The reset is an extra: the controller resets itself
++ * (chipidea's own USBCMD reset) and its PHY is reset over ULPI, and the Mozart's bootloader drives USB with no
++ * reset of this kind. So a no, or no answer, is said once and taken as done. A yes is used as before.
++ */
++static bool radio_said_no;
++module_param(radio_said_no, bool, 0444);
++
+ static int qcom_pcom_usb_reset(struct reset_controller_dev *rcdev,
+ 				unsigned long id)
+ {
+ 	int ret;
+ 
++	if (radio_said_no)
++		return 0;
+ 	ret = pcom_reset_id(PCOM_RESET_USBH);
+-	if (ret)
+-		return ret;
++	if (ret) {
++		radio_said_no = true;
++		pr_warn("pcom-usb-reset: the radio side would not reset USB (%d): left to the controller and its PHY\n", ret);
++		return 0;
++	}
+ 
+ 	ret = pcom_reset_id(PCOM_RESET_USB_PHY);
+ 	if (ret)

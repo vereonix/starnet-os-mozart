@@ -31,6 +31,7 @@
 #include "font.h"
 #include "wifi.h"
 #include "sound.h"
+#include "cable.h"
 
 enum { W = 480, H = 800 };
 typedef uint16_t px;                       // RGB565, the phone's own format
@@ -40,7 +41,12 @@ static const px BG = RGB(6, 10, 20), PANEL = RGB(16, 26, 44), EDGE = RGB(52, 78,
 static px scr[W * H];
 static int clipTop = 0, clipBot = H;
 
-static void logf_(const char *f, ...) { va_list a; va_start(a, f); vdprintf(2, f, a); va_end(a); }
+// Each line to the console, and kept for the cable's "oslog" (5 Dec, cable.c): on the phone the console is the USB line itself.
+static void logf_(const char *f, ...) {
+  char b[512]; va_list a; va_start(a, f); int n = vsnprintf(b, sizeof b, f, a); va_end(a); if (n < 0) return;
+  if (n >= (int)sizeof b) { n = sizeof b - 1; b[n - 1] = '\n'; }
+  (void)!write(2, b, n); cable_note(b, n);
+}
 static long long ms(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec * 1000LL + t.tv_nsec / 1000000; }
 
 // ---- drawing ---------------------------------------------------------------------------
@@ -353,11 +359,49 @@ static int readKb(const char *file, const char *key) {
   int n = read(f, b, sizeof b - 1); close(f); if (n < 0) return 0; b[n] = 0;
   char *p = strstr(b, key); return p ? atoi(p + strlen(key)) : 0;
 }
+// In report mode with neither the NAS nor the build PC on the cable, the lock screen shows what the kernel said instead of the
+// clock (6 Dec 2026): the second start on the phone had USB bound but unseen and no WiFi, and the kernel's lines
+// after /init were hidden under this screen, so a photo of it is the only way to read them. The newest at the bottom.
+// Since the third start (6 Dec, afternoon: USB "powered", the build PC seeing nothing, the WiFi's errors filling the screen):
+// the USB controller's own registers under the WIFI line, and the USB lines first, given up to half the room left.
+// With them the radio side's proc_comm lines (6 Dec, evening): which requests it said yes to matters for USB.
+static int usbLine(const char *s) {
+  static const char *K[] = { "usb", "USB", "ci_hdrc", "g_serial", "udc", "ulpi", "-phy", "PHY", "proc_comm", 0 };
+  for (int i = 0; K[i]; i++) if (strstr(s, K[i])) return 1;
+  return 0;
+}
+static void drawKernelSaid(int top) {
+  static char kl[6000], rg[400]; static long long klAt = -1; char t[96], us[32];
+  if (klAt < 0 || ms() - klAt > 3000) { cable_klines(kl, sizeof kl); cable_usbregs(rg, sizeof rg); klAt = ms(); }
+  static const char *WN[] = { "NO RADIO", "OFF", "LOOKING", "JOINING", "GETTING AN ADDRESS", "JOINED", "WRONG PASSWORD", "LOST" };
+  mid(0, W, top, "THE KERNEL SAID", 3, ACC);
+  int u = cable_usb(us, sizeof us); snprintf(t, sizeof t, "USB: %s", u ? us : "no controller"); text(12, top + 34, t, 2, u && !strcmp(us, "configured") ? ACC : BAD);
+  if (wv.state == WIFI_ON) snprintf(t, sizeof t, "WIFI: joined, %s", wv.ip);
+  else snprintf(t, sizeof t, "WIFI: %s%s%.60s", wv.state >= 0 && wv.state <= WIFI_LOST ? WN[wv.state] : "?", wv.why[0] ? ", " : "", wv.why);
+  text(12, top + 56, t, 2, wv.state == WIFI_ON ? ACC : BAD);
+  int y = top + 84;
+  if (rg[0]) y += wrap(12, y, W - 24, rg, 2, ACC, 1) + 6;
+  char b[sizeof kl], *ln[40]; int n = 0; memcpy(b, kl, sizeof b);
+  for (char *p = b; *p && n < 40; ) { ln[n++] = p; char *e = strchr(p, '\n'); if (!e) break; *e = 0; p = e + 1; }
+  int room = 590 - y;
+  for (int pass = 0; pass < 2; pass++) {             // 0 the USB lines, in up to half the room; 1 the rest, in what is left
+    int cap = pass ? 590 - y : room / 2, used = 0, pick[40], np = 0;
+    for (int i = n - 1; i >= 0; i--) {
+      if (usbLine(ln[i]) == pass) continue;
+      int h = wrap(12, 0, W - 24, ln[i], 2, INK, 0); if (used + h > cap) break; used += h; pick[np++] = i;
+    }
+    for (int k = np - 1; k >= 0; k--) y += wrap(12, y, W - 24, ln[pick[k]], 2, !strncmp(ln[pick[k]], "!! ", 3) ? BAD : INK, 1);
+  }
+}
 static void drawLock(void) {
-  char c[16]; clockStr(c, sizeof c); mid(0, W, 200, c, 14, INK); mid(0, W, 350, "STARNET", 5, ACC);
-  mid(0, W, 420, linkUp ? "LINKED TO THE NAS" : why(), 2, linkUp ? DIM : BAD);
-  if (msgNew) { frame(30, 454, 420, 60, WARN, WARN); mid(0, W, 472, "ODIN ANSWERED", 4, 0); }
-  if (fresh) { char b[32]; snprintf(b, sizeof b, "%d NEW ALERT%s", fresh, fresh > 1 ? "S" : ""); frame(30, 524, 420, 60, WARN, WARN); mid(0, W, 542, b, 4, 0); }
+  char c[16], us[32]; int kernelSaid = report && !linkUp && !(cable_usb(us, sizeof us) && !strcmp(us, "configured"));
+  if (kernelSaid) drawKernelSaid(radioSilent ? 196 : 96);
+  else {
+    clockStr(c, sizeof c); mid(0, W, 200, c, 14, INK); mid(0, W, 350, "STARNET", 5, ACC);
+    mid(0, W, 420, linkUp ? "LINKED TO THE NAS" : why(), 2, linkUp ? DIM : BAD);
+    if (msgNew) { frame(30, 454, 420, 60, WARN, WARN); mid(0, W, 472, "ODIN ANSWERED", 4, 0); }
+    if (fresh) { char b[32]; snprintf(b, sizeof b, "%d NEW ALERT%s", fresh, fresh > 1 ? "S" : ""); frame(30, 524, 420, 60, WARN, WARN); mid(0, W, 542, b, 4, 0); }
+  }
   if (batt >= 0) { char b[32]; snprintf(b, sizeof b, full ? "BATTERY FULL" : stopped ? "NOT CHARGING %d%%" : plugged ? "CHARGING %d%%" : "BATTERY %d%%", batt); mid(0, W, 60, b, 3, batt <= 15 && !plugged ? BAD : DIM); }
   else if (plugged) mid(0, W, 60, full ? "BATTERY FULL" : stopped ? "NOT CHARGING" : "CHARGING", 3, DIM);      // the charger's word, with no figure from the battery
   if (radioSilent) { frame(10, 98, 460, 88, BAD, BAD); mid(0, W, 108, "THE RADIO SIDE IS SILENT", 3, 0); mid(0, W, 142, "IT GAVE THE KERNEL NO CLOCKS:", 2, 0); mid(0, W, 162, "NO WIFI, NO CHARGING", 2, 0); }
@@ -522,11 +566,20 @@ static int readStr(const char *dir, const char *f, char *o, int max) { char p[16
 // by proc_comm, and Starnet's patch to that (msm-proc_comm-timeout) gives up after a few seconds and says so in these three files. Silent
 // means no clocks: no WiFi, no charging, and the lock screen says it in red, since on the phone nothing but the lock screen can be reached.
 // report: starnet.report=1 on the kernel line (the Mozart's tree) puts three small lines at the foot of the lock screen, for a photograph.
+// 6 Dec: "answered" counts every command the radio side marked done, a no as much as a yes: on the Mozart's first start its 61 were
+// all no. The patch now also keeps said_yes, said_no and first_no (the first command it said no to); with them the report line says
+// yes and no, and the log says RADIO SAID ... once they change. RADIO ANSWERS and SILENT stay as they were (the kernel's tests read them).
+static int radioYes = -1, radioNo = -1, radioFirstNo;
 static void radio(void) {
-  static int was = -1; char a[16], b[16] = "0", c[16] = ""; const char *d = "/sys/module/msm_proc_comm/parameters"; if (!readStr(d, "silent", a, sizeof a)) return;
+  static int was = -1, wasNo = -1; char a[16], b[16] = "0", c[16] = "", y[16], n[16], f[16]; const char *d = "/sys/module/msm_proc_comm/parameters"; if (!readStr(d, "silent", a, sizeof a)) return;
   radioSilent = atoi(a); readStr(d, "answered", b, sizeof b); readStr(d, "first_unanswered", c, sizeof c);
-  if (radioSilent) snprintf(rep[2], sizeof rep[2], "RADIO ANSWERED %d, SILENT AT 0X%X", atoi(b), atoi(c)); else snprintf(rep[2], sizeof rep[2], "RADIO ANSWERED %d", atoi(b));      // the command as the kernel's log names it
+  radioYes = readStr(d, "said_yes", y, sizeof y) ? atoi(y) : -1; radioNo = readStr(d, "said_no", n, sizeof n) ? atoi(n) : -1; radioFirstNo = readStr(d, "first_no", f, sizeof f) ? atoi(f) : 0;
+  if (radioSilent) snprintf(rep[2], sizeof rep[2], "RADIO ANSWERED %d, SILENT AT 0X%X", atoi(b), atoi(c));      // the command as the kernel's log names it
+  else if (radioNo > 0) snprintf(rep[2], sizeof rep[2], "RADIO SAID %d YES, %d NO, FIRST NO 0X%X", radioYes, radioNo, radioFirstNo);
+  else if (radioYes >= 0) snprintf(rep[2], sizeof rep[2], "RADIO SAID YES TO ALL %d", radioYes);
+  else snprintf(rep[2], sizeof rep[2], "RADIO ANSWERED %d", atoi(b));
   if (radioSilent != was) { was = radioSilent; logf_("RADIO %s\n", radioSilent ? "SILENT" : "ANSWERS"); }
+  if (radioNo != wasNo && radioNo >= 0) { wasNo = radioNo; logf_("RADIO SAID %d YES, %d NO, FIRST NO 0x%x\n", radioYes, radioNo, radioFirstNo); }
 }
 // The battery's figure and whether it is charging. A charger's own word counts too (4 Dec): on the Mozart the figure comes from the radio
 // side and may not come at all, while its charger chip still says what it is doing; then CHARGING shows with no figure. st: 1 charging,
@@ -719,6 +772,26 @@ static void drawOff(void) {
   bar("POWER"); frame(40, 160, 400, 140, PANEL, BAD); mid(0, W, 212, "SWITCH OFF", 5, INK);
   frame(40, 340, 400, 140, PANEL, WARN); mid(0, W, 392, "RESTART", 5, INK); frame(40, 520, 400, 140, PANEL, ACC); mid(0, W, 572, "CANCEL", 5, INK);
 }
+// Holding the power key 10 s switches the phone off, whatever the keys' jobs (Vereonix, 8 Dec: "holding the power (screen
+// lock button) for 10 seconds should turn the device off completely, as currently I keep having to remove the
+// battery every time"). It is not one of km's jobs: like the hard switch off every phone has, it stays on that key,
+// and on every page. From 3 s a count is drawn over everything, big; letting go before 10 s ends it (and leaves the
+// power menu the 1.5 s hold opened). The kernel keeps a second one at 12 s for when Starnet OS cannot
+// (power-key-off.c), and its switch off asks the radio side as Windows does (dex-battery.c).
+#define OFF_SHOW_MS 3000
+#define OFF_AT_MS 10000
+static long long pwrAt, offErrUntil; static int pwrShown, offNow, offErr;
+static void drawOffHold(void) {
+  if (offNow || ms() < offErrUntil || pwrShown) box(0, 0, W, H, BG);                 // nothing else, for a clear read
+  if (offNow) { frame(20, 240, W - 40, 300, PANEL, BAD); mid(0, W, 350, "SWITCHING OFF", 5, INK); return; }
+  if (ms() < offErrUntil) { char e[40]; snprintf(e, sizeof e, "%.38s", strerror(offErr));
+    frame(20, 240, W - 40, 300, PANEL, BAD); mid(0, W, 290, "COULD NOT", 5, BAD); mid(0, W, 350, "SWITCH OFF", 5, BAD); mid(0, W, 440, e, 2, INK); return; }
+  if (!pwrShown) return;
+  long long t = pwrAt ? ms() - pwrAt : OFF_AT_MS; int left = (int)((OFF_AT_MS - t + 999) / 1000); if (left < 1) left = 1;
+  char n[4]; snprintf(n, sizeof n, "%d", left);
+  frame(20, 180, W - 40, 440, PANEL, BAD); mid(0, W, 216, "KEEP HOLDING", 5, INK); mid(0, W, 270, "TO SWITCH OFF", 5, INK);
+  mid(0, W, 340, n, 20, BAD); mid(0, W, 560, "LET GO TO CANCEL", 3, DIM);
+}
 static void draw(void) {
   clipTop = 0; clipBot = H; box(0, 0, W, H, screenOn ? BG : 0); scrollMax = 0;
   if (!screenOn) return;
@@ -730,6 +803,7 @@ static void draw(void) {
   if (shade) drawShade();
   pthread_mutex_unlock(&mu);
   if (ms() < volUntil) { frame(60, 60, 360, 90, PANEL, ACC); text(80, 76, set.vol ? "VOLUME" : "SILENT", 2, set.vol ? DIM : WARN); for (int i = 0; i < 10; i++) box(80 + i * 32, 104, 26, 26, i < set.vol ? ACC : EDGE); }
+  drawOffHold();
 }
 // ---- touch and keys -----------------------------------------------------------------------
 static void off(int cmd) { logf_("POWER %s\n", cmd == RB_AUTOBOOT ? "RESTART" : "OFF"); sync(); reboot(cmd); }
@@ -801,6 +875,11 @@ static void press(int k, int on) {
   if (kDown[k] == on) return;
   kDown[k] = on; if (on) kCount[k]++;
   logf_("KEY %s %s\n", KNAME[k], on ? "down" : "up");
+  if (k == K_PWR) {                                                     // the 10 s switch off, before any job (above)
+    if (on) { pwrAt = ms(); pwrShown = 0; }
+    else { int was = pwrShown; pwrAt = 0; pwrShown = 0;
+      if (was) { holdAt[k] = 0; held[k] = 1; if (page == OFF) goBack(); logf_("POWER HELD, let go: not switched off\n"); return; } }
+  }
   if (k >= K_BACK) { if (!screenOn) return; if (on) buzz(); }
   if (screenOn && page == KEYS) { holdAt[k] = 0; return; }       // the test page only counts
   if (k == K_CAM && on) { halfFull = 1; holdAt[K_HALF] = 0; }
@@ -816,7 +895,19 @@ static void press(int k, int on) {
   if (t) act(km.press[k]);
 }
 static void holds(void) { for (int k = 0; k < K_N; k++) if (holdAt[k] && ms() - holdAt[k] > 1500) { holdAt[k] = 0; held[k] = 1; act(km.hold[k]); } }
-static int holding(void) { for (int k = 0; k < K_N; k++) if (holdAt[k]) return 1; return 0; }
+static int holding(void) { if (pwrAt) return 1; for (int k = 0; k < K_N; k++) if (holdAt[k]) return 1; return 0; }
+// The power key held: the count from 3 s, the switch off at 10 s (above drawOffHold). off() returns only if the
+// kernel refused (as PID 1, a switch off that works never comes back).
+static void show(void);
+static void powerHold(void) {
+  if (!pwrAt) return;
+  long long t = ms() - pwrAt;
+  if (t >= OFF_SHOW_MS && !pwrShown) { pwrShown = 1; offErrUntil = 0; if (!screenOn) setScreen(1); logf_("POWER HELD: switching off at 10 s unless let go\n"); buzz(); }
+  if (t < OFF_AT_MS) return;
+  pwrAt = 0; offNow = 1; logf_("POWER HELD 10 S\n"); draw(); show(); vibrate(300);
+  off(RB_POWER_OFF);
+  offErr = errno; offNow = 0; pwrShown = 0; offErrUntil = ms() + 8000; logf_("POWER OFF REFUSED: %s\n", strerror(offErr));
+}
 // The second code in each pair is the sandbox's stand-in: its keyboard cannot send the phone's own.
 static int keyOf(int c) {
   switch (c) { case KEY_VOLUMEUP: return K_UP; case KEY_VOLUMEDOWN: return K_DN; case KEY_POWER: return K_PWR; case KEY_BACK: return K_BACK;
@@ -847,6 +938,62 @@ static void drag(void) {
   if (moved && !shade && y0 >= 60 && (page == ODIN || page == NODES || page == JOBS || page == WIFI || page == HOME || page == VIEW || page == KEYMAP) && (page != HOME || abs(ty - y0) > abs(tx - x0))) { scroll = sc0 + (page == ODIN ? ty - y0 : y0 - ty); if (scroll > scrollMax) scroll = scrollMax; if (scroll < 0) scroll = 0; }
 }
 
+// ---- the cable's hands and eyes (5 Dec, cable.c) -------------------------------------------
+// the build PC presses keys and touches the screen down the cable. The cable's thread only queues them and wakes the main loop,
+// which does them as if they came from the phone's own keys and glass, so the pages are only ever touched by one thread.
+struct cin { int kind, a, b, c, d; }; static struct cin cq[16]; static int cqN; static pthread_mutex_t cqm = PTHREAD_MUTEX_INITIALIZER;
+int os_key(const char *s) {
+  static const char *nm[K_N] = { "volup", "voldown", "power", "half", "camera", "back", "start", "search" };
+  for (int k = 0; k < K_N; k++) if (!strcmp(s, nm[k])) return k;
+  return !strcmp(s, "home") ? K_START : !strcmp(s, "lock") ? K_PWR : -1;
+}
+void os_input(int kind, int a, int b, int c, int d) {
+  pthread_mutex_lock(&cqm); if (cqN < 16) cq[cqN++] = (struct cin){ kind, a, b, c, d }; pthread_mutex_unlock(&cqm);
+  (void)!write(wake[1], "c", 1);
+}
+static int clampi(int v, int lo, int hi) { return v < lo ? lo : v > hi ? hi : v; }
+static int cableInput(void) {
+  struct cin q[16]; pthread_mutex_lock(&cqm); int n = cqN; memcpy(q, cq, n * sizeof *q); cqN = 0; pthread_mutex_unlock(&cqm);
+  for (int i = 0; i < n; i++) {
+    struct cin *e = &q[i];
+    if (e->kind == 0) { if (e->a < 0 || e->a >= K_N) continue; if (e->b != 2) press(e->a, 1); if (e->b != 1) press(e->a, 0); continue; }   // press() logs KEY
+    if (down) continue;                    // a finger on the glass wins
+    int ax_ = clampi(e->a, 0, W - 1), ay_ = clampi(e->b, 0, H - 1), bx = clampi(e->c, 0, W - 1), by = clampi(e->d, 0, H - 1);
+    if (e->kind == 1) logf_("CABLE TAP %d %d\n", ax_, ay_); else logf_("CABLE SWIPE %d %d TO %d %d\n", ax_, ay_, bx, by);
+    tx = ax_; ty = ay_; touch(1);
+    if (e->kind == 2) for (int s = 1; s <= 8; s++) { tx = ax_ + (bx - ax_) * s / 8; ty = ay_ + (by - ay_) * s / 8; drag(); }
+    touch(0);
+  }
+  return n;
+}
+// What Starnet OS is doing, as lines, for the cable's "state". Read from the cable's thread: the station's strings are
+// copied under their lock, the rest are single numbers.
+int os_status(char *o, int max) {
+  static const char *PG[] = { "LOCK", "HOME", "ODIN", "NODES", "JOBS", "KEYS", "DEVICE", "OFF", "WIFI", "PASS", "SOUND", "LIGHT", "KEYMAP", "VIEW", "PICK" };
+  static const char *HPN[] = { "HOME", "NEEDS", "WINGS", "CREW" };
+  static const char *WS[] = { "NONE", "OFF", "LOOKING", "JOINING", "ADDRESS", "ON", "WRONG", "LOST" };
+  static struct wifi_view v; wifi_look(&v); char nw[64], vid[96]; int up;
+  pthread_mutex_lock(&mu); snprintf(nw, sizeof nw, "%s", netWhy); snprintf(vid, sizeof vid, "%s", viewId); up = linkUp; pthread_mutex_unlock(&mu);
+  int n = 0, pg = page, h = hp, l = lit; long long t = ms();
+#define S_(...) do { if (n < max) n += snprintf(o + n, max - n, __VA_ARGS__); } while (0)
+  S_("page %s%s%s, home page %s%s\n", pg >= 0 && pg <= PICK ? PG[pg] : "?", pg == VIEW ? " " : "", pg == VIEW ? vid : "", h >= 0 && h < HP_N ? HPN[h] : "?", shade ? ", the bar pulled down" : "");
+  S_("screen %s, drawn %s, auto-rotate %d, upright %s\n", screenOn ? "on" : "off", turned ? "upside down" : "as it came", tn.autoTurn, tn.upsideDown ? "upside down" : "as it came");
+  S_("ready %lld ms after the kernel started us, up %lld s since\n", bootMs, bootMs ? (t - bootMs) / 1000 : 0);
+  if (batt >= 0) S_("battery %d%%", batt); else S_("battery no figure");
+  S_(", %s%s\n", full ? "FULL" : stopped ? "HELD (a cable in, not charging)" : plugged ? "CHARGING" : power ? "on battery" : "no power supply driver", radioSilent ? ", the radio side SILENT" : "");
+  if (radioNo >= 0) S_("radio side said %d yes, %d no%s", radioYes, radioNo, radioNo ? "" : "\n"); if (radioNo > 0) S_(", the first no to 0x%x\n", radioFirstNo);
+  if (report) for (int i = 0; i < 3; i++) if (rep[i][0]) S_("report %s\n", rep[i]);
+  S_("wifi %s", v.state >= 0 && v.state <= WIFI_LOST ? WS[v.state] : "?");
+  if (v.ssid[0]) S_(" \"%s\"", v.ssid); if (v.ip[0]) S_(" %s", v.ip); if (v.state == WIFI_ON) S_(", %d bars", v.bars);
+  S_(", %d networks seen, %d scans%s%s\n", v.n, v.scans, v.why[0] ? ": " : "", v.why);
+  S_("station %s:%d, link %s%s%s\n", stationIp, stationPort, up ? "up" : "down", up ? "" : ": ", up ? "" : nw);
+  S_("light %s, motor %s, tilt %s\n", l >= 0 && l < L_N ? LIGHT_NAME[l] : "?", motor >= 0 ? "yes" : "no", tiltPath[0] ? tiltPath : "none");
+  S_("keys pressed since start:"); for (int k = 0; k < K_N; k++) S_(" %s %d%s", KNAME[k], kCount[k], kDown[k] ? " (down)" : ""); S_("\n");
+  S_("store %s at %lld\n", store_path[0] ? store_path : "none", store_at);
+#undef S_
+  return n < max ? n : max - 1;
+}
+
 // ---- bringing the machine up ------------------------------------------------------------
 static void mods(void) {                   // the sandbox's kernel keeps its drivers apart; the phone's own will have them built in
   char b[2048], p[96]; int f = open("/mods/list", O_RDONLY); if (f < 0) return;
@@ -873,6 +1020,12 @@ static void storeArgs(void) {
     if (d >= 0) { if (ioctl(d, BLKGETSIZE64, &size)) size = 0; close(d); }
     at = (long long)size + at; if (!size || at < 0) { logf_("STORE %s not there\n", store_path); at = 0; } }
   store_at = at; logf_("STORE %s at %lld\n", store_path, store_at);
+}
+// starnet.cable=<tty>: the build PC's way in (5 Dec, cable.c). Started before the screen is looked for: with no screen it is the only way in.
+static void cableArg(void) {
+  char cmd[1024] = "", cb[48] = ""; int f = open("/proc/cmdline", O_RDONLY | O_CLOEXEC), n = f < 0 ? 0 : read(f, cmd, sizeof cmd - 1); if (f >= 0) close(f); if (n > 0) cmd[n] = 0;
+  arg(cmd, "starnet.cable=", cb, sizeof cb); if (cb[0]) cable_start(cb);
+  cable_net_start();                                                 // and over WiFi, when the image holds a key (6 Dec)
 }
 static unsigned char *fb; static struct fb_var_screeninfo fv; static struct fb_fix_screeninfo ff;
 static int openFb(void) {
@@ -902,9 +1055,10 @@ int main(void) {
   mount("proc", "/proc", "proc", 0, 0); mount("sys", "/sys", "sysfs", 0, 0); mount("dev", "/dev", "devtmpfs", 0, 0);
   int con = open("/dev/console", O_RDWR); if (con >= 0) { dup2(con, 0); dup2(con, 1); dup2(con, 2); if (con > 2) close(con); }
   logf_("STARNET OS starting\n"); mods();
+  if (pipe2(wake, O_CLOEXEC | O_NONBLOCK)) logf_("no pipe\n");
+  cableArg();
   int tty = open("/dev/tty0", O_RDWR | O_CLOEXEC); if (tty >= 0) ioctl(tty, 0x4B3A, 1);    // KDSETMODE graphics: no console text over the screen
   if (!openFb()) { logf_("NO SCREEN\n"); for (;;) pause(); }
-  if (pipe2(wake, O_CLOEXEC | O_NONBLOCK)) logf_("no pipe\n");
   storeArgs(); recallSet(); logKeymap(); turned = tn.upsideDown; logf_("SCREENTURN auto=%d upright=%d\n", tn.autoTurn, tn.upsideDown); net(); wifi_start(wifiChanged); sound_volume(set.vol); sound_start(soundChanged); hasLight = light_start(); battery(); logf_("LIGHT %s, BATTERY %d\n", hasLight ? "yes" : "no", batt);
   pthread_condattr_t ca; pthread_condattr_init(&ca); pthread_condattr_setclock(&ca, CLOCK_MONOTONIC); pthread_cond_init(&cv, &ca);
   pthread_attr_t at; pthread_attr_init(&at); pthread_attr_setstacksize(&at, 32768); pthread_t th; pthread_create(&th, &at, netLoop, 0);
@@ -922,13 +1076,14 @@ int main(void) {
   int tdown = 0;
   for (;;) {
     // Awake: look again at the next minute mark or overlay's end. Screen off: wait for a key, however long.
-    int wait = holding() ? 100 : !screenOn ? -1 : volUntil > ms() || refusedUntil > ms() ? 200 : page == DEVICE || page == LOCK || page == HOME || page == VIEW || shade ? 5000 : 20000;
+    int wait = holding() ? 100 : !screenOn ? -1 : volUntil > ms() || refusedUntil > ms() || offErrUntil > ms() ? 200 : page == DEVICE || page == LOCK || page == HOME || page == VIEW || shade ? 5000 : 20000;
     // The light flashes by itself (the kernel's timer). What needs us: the second half of a turn, the end of a try, the battery once a minute.
     int lt = light_tick(); if (tryUntil && (lt < 0 || lt > 500)) lt = 500;
     if ((batt >= 0 || power) && (wait < 0 || wait > 5000)) wait = screenOn ? 5000 : 60000;
     if (lt >= 0 && (wait < 0 || lt < wait)) wait = lt;
     poll(p, n, wait); int hadInput = 0; static long long battAt; if (ms() - battAt > (screenOn ? 5000 : 55000)) { battAt = ms(); battery(); }
     if (p[0].revents & POLLIN) { char j[32]; while (read(wake[0], j, sizeof j) > 0) {} }
+    if (cableInput()) hadInput = 1;
     pthread_mutex_lock(&mu); if (giveBack) { giveBack = 0; if (!typed[0]) snprintf(typed, sizeof typed, "%.479s", outText); outText[0] = 0; logf_("KEPT %s\n", typed); } pthread_mutex_unlock(&mu);
     for (int i = 1; i < n; i++) {
       struct input_event ev; if (!(p[i].revents & POLLIN)) continue; int t0 = tdown;
@@ -945,6 +1100,7 @@ int main(void) {
     }
     turnLook();
     holds();
+    powerHold();
     notice();
     static int wasOn = 1;
     if (screenOn || wasOn || hadInput) { draw(); show(); }

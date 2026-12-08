@@ -1,0 +1,121 @@
+Starnet (5 Dec 2026): the Leo kernel's QSD8250 pin driver sets a pin straight in the chip's pin setup blocks
+(0xA8E00000, 0xA8F00000) when the radio side will not. It asked the radio side for every pin (proc_comm's
+TLMM_CONFIG_EX), and the HTC 7 Mozart's radio side said no to all of them at its first start (5 Dec, read off a video
+of the screen), so no pin the tree sets up was set: the WiFi's SD bus, its interrupt line, the motor. The Mozart's own
+bootloader (spl.bin) sets pins itself, and this does it its way: Config_GPIO (0x346b0) writes the pin's number to
+PAGE (0x40 in the first block, 0x410 in the second, which has pins 16 to 42) and the config word to CONFIG (the next
+word: pull in bits 1:0, function 5:2, drive strength 8:6, the same numbers proc_comm's word carries), and
+Set_GPIO_Owner (0x34b5c) sets the pin's bit in its bank's owner word (0x110 on, one a bank, and 0x504 in the second
+block), a bit its own pin list prints as ARM11, this side. The HD2's Android writes the same 0x504 word to take a pin
+(htcleo_reset). The driver's table had the owner words at 0x100 on, never read; they are now the bootloader's. Once
+the radio side has said no (or nothing, with msm-proc_comm-timeout.patch), every pin is set here; the radio side is
+still asked first, so on the HD2, where it says yes, nothing changes. /sys/module/pinctrl_qsd8250/parameters/ has
+radio_said_no, radio_set and set_here. Not done: the bootloader also copies each config word to HTC's own list at
+0x27F01D00 + 4 x the pin, in the shared block Linux keeps out of; what reads that is not known. Applies after
+pinctrl-qsd8250-level.patch. Applied by kernel/vm/kernel-in.sh.
+
+--- a/drivers/pinctrl/qcom/pinctrl-qsd8250.c	2026-12-06 01:15:35.858419100 +0000
++++ b/drivers/pinctrl/qcom/pinctrl-qsd8250.c	2026-12-06 01:19:30.215981500 +0000
+@@ -69,26 +69,36 @@
+ 	unsigned int start, end;
+ };
+ 
++/* Starnet (5 Dec 2026): the owner words as the HTC 7 Mozart's bootloader has them (spl.bin, Set_GPIO_Owner at
++ * 0x34b5c): 0x110 on in the first pin setup block, one a bank, and 0x104 past the second's 0x400 (0xA8F00504, which
++ * the HD2's own Android writes too). They were 0x100 on and never read; now a pin set here takes its owner bit */
+ static const struct msm_gpio_bank_desc msm_gpio_banks[] = {
+-	{ 0x00, 0x50, 0xF0, 0xD0, 0xB0, 0x70, 0x90, 0x20, 0x100,
++	{ 0x00, 0x50, 0xF0, 0xD0, 0xB0, 0x70, 0x90, 0x20, 0x110,
+ 	  REGION_GPIO1, REGION_CFG1,   0,  15 },
+ 	{ 0x00, 0x20, 0x70, 0x68, 0x60, 0x50, 0x58, 0x08, 0x104,
+ 	  REGION_GPIO2, REGION_CFG2,  16,  42 },
+-	{ 0x04, 0x54, 0xF4, 0xD4, 0xB4, 0x74, 0x94, 0x24, 0x108,
++	{ 0x04, 0x54, 0xF4, 0xD4, 0xB4, 0x74, 0x94, 0x24, 0x114,
+ 	  REGION_GPIO1, REGION_CFG1,  43,  67 },
+-	{ 0x08, 0x58, 0xF8, 0xD8, 0xB8, 0x78, 0x98, 0x28, 0x10c,
++	{ 0x08, 0x58, 0xF8, 0xD8, 0xB8, 0x78, 0x98, 0x28, 0x118,
+ 	  REGION_GPIO1, REGION_CFG1,  68,  94 },
+-	{ 0x0C, 0x5C, 0xFC, 0xDC, 0xBC, 0x7C, 0x9C, 0x2C, 0x110,
++	{ 0x0C, 0x5C, 0xFC, 0xDC, 0xBC, 0x7C, 0x9C, 0x2C, 0x11c,
+ 	  REGION_GPIO1, REGION_CFG1,  95, 103 },
+-	{ 0x10, 0x60, 0x100, 0xE0, 0xC0, 0x80, 0xA0, 0x30, 0x114,
++	{ 0x10, 0x60, 0x100, 0xE0, 0xC0, 0x80, 0xA0, 0x30, 0x120,
+ 	  REGION_GPIO1, REGION_CFG1, 104, 121 },
+ 	/* Starnet: interrupt status 0x104 (GPIO_INT_STATUS_6 in mach-msm's gpio_hw.h), not 0x103 */
+-	{ 0x14, 0x64, 0x104, 0xE4, 0xC4, 0x84, 0xA4, 0x34, 0x118,
++	{ 0x14, 0x64, 0x104, 0xE4, 0xC4, 0x84, 0xA4, 0x34, 0x124,
+ 	  REGION_GPIO1, REGION_CFG1, 122, 152 },
+-	{ 0x18, 0x68, 0x108, 0xE8, 0xC8, 0x88, 0xA8, 0x38, 0x11c,
++	{ 0x18, 0x68, 0x108, 0xE8, 0xC8, 0x88, 0xA8, 0x38, 0x128,
+ 	  REGION_GPIO1, REGION_CFG1, 153, 164 },
+ };
+ 
++/* the pin setup blocks' PAGE word (the pin's number) and CONFIG after it, past each region's fixed offset:
++ * 0xA8E00040 and 0xA8F00410 (spl.bin, Config_GPIO at 0x346b0) */
++static const u32 msm_tlmm_page_off[REGION_MAX] = {
++	[REGION_CFG1] = 0x40,
++	[REGION_CFG2] = 0x10,
++};
++
+ #define MSM_GPIO_NBANKS	ARRAY_SIZE(msm_gpio_banks)
+ #define MSM_GPIO_NGPIO	165
+ 
+@@ -140,14 +150,53 @@
+ 	return pc->regions[region] + msm_gpio_region_fixed_off[region] + off;
+ }
+ 
++/*
++ * Starnet (5 Dec 2026): a pin set straight in its pin setup block when the radio side will not. The HTC 7 Mozart's
++ * radio side answered every TLMM_CONFIG_EX with no at its first start, so no pin the tree sets up was set (the WiFi's
++ * SD bus among them). Its own bootloader sets a pin itself, and this does the same: the pin's number in PAGE, the
++ * config word in CONFIG (pull in bits 1:0, function 5:2, drive strength 8:6: the same numbers proc_comm's word
++ * carries), then its owner bit set, which the bootloader's own list calls ARM11, this side. Direction and level stay
++ * in the GPIO block, where the callers set them. After the first no every pin is set here; what came of it is in
++ * /sys/module/pinctrl_qsd8250/parameters/.
++ */
++static bool radio_said_no;
++static unsigned int radio_set, set_here;
++module_param(radio_said_no, bool, 0444);
++module_param(radio_set, uint, 0444);
++module_param(set_here, uint, 0444);
++
+ static int qsd8250_apply_pin_config(struct msm_pinctrl *pc, unsigned int gpio,
+ 				     unsigned int dir)
+ {
+-	int ret = qsd8250_tlmm_config_ex(gpio, pc->func[gpio], dir,
+-					  pc->pull[gpio], pc->drvstr[gpio]);
+-	if (ret)
+-		dev_warn(pc->dev, "gpio %u: TLMM_CONFIG_EX failed: %d\n", gpio, ret);
+-	return ret;
++	const struct msm_gpio_bank_desc *b;
++	void __iomem *page, *owner;
++	unsigned long flags;
++	u32 bit;
++	int ret;
++
++	if (!radio_said_no) {
++		ret = qsd8250_tlmm_config_ex(gpio, pc->func[gpio], dir,
++					      pc->pull[gpio], pc->drvstr[gpio]);
++		if (!ret) {
++			radio_set++;
++			return 0;
++		}
++		dev_warn(pc->dev, "gpio %u: TLMM_CONFIG_EX failed: %d; every pin set here from now on\n", gpio, ret);
++		radio_said_no = true;
++	}
++
++	b = bank_for_gpio(gpio, &bit);
++	if (!b)
++		return -EINVAL;
++	page = bank_reg(pc, b, b->owner_region, msm_tlmm_page_off[b->owner_region]);
++	owner = bank_reg(pc, b, b->owner_region, b->owner_off);
++	raw_spin_lock_irqsave(&pc->lock, flags);
++	writel(gpio, page);
++	writel((pc->pull[gpio] & 0x3) | (pc->func[gpio] & 0xf) << 2 | (pc->drvstr[gpio] & 0x7) << 6, page + 4);
++	writel(readl(owner) | bit, owner);
++	raw_spin_unlock_irqrestore(&pc->lock, flags);
++	set_here++;
++	return 0;
+ }
+ 
+ /* ---------------------------------------------------------------------- */
