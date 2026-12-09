@@ -4,7 +4,7 @@ Everything known about running Linux on the HTC 7 Mozart, laid out so another ag
 
 ## Ground rules
 
-- **The kernel and Starnet OS have started on a real Mozart five times** (5 to 8 December 2026). At the first start the loader, the kernel, Starnet OS, the screen and the battery reading worked, and nothing that needs a clock did, because the Mozart's radio side refuses every clock the kernel asks it for ("The first start on the phone", below). Since the kernel sets those clocks itself, **charging works, USB works** (a PC enumerates the phone at high speed and reads it over the cable), and **the WiFi chip comes up and answers**; joining a WPA2 network still fails ("The second to fifth starts", below). Touch, sound, the internal card and the light do not work yet. Everything not marked Seen is proven, at most, in an emulator of the HD2, the Mozart's sister phone.
+- **The kernel and Starnet OS have started on a real Mozart five times** (5 to 8 December 2026). At the first start the loader, the kernel, Starnet OS, the screen and the battery reading worked, and nothing that needs a clock did, because the Mozart's radio side refuses every clock the kernel asks it for ("The first start on the phone", below). Since the kernel sets those clocks itself, **charging works, USB works** (a PC enumerates the phone at high speed and reads it over the cable), and **the WiFi chip comes up and answers**. Joining a WPA2 network failed until 8 December, when its four causes were found over the cable and each fix proved on the live phone by changing the running kernel: the router then completed the handshake and offered the phone an address ("WiFi", below). Those fixes are built and pass in the emulator; they are not yet flashed. Touch, sound, the internal card and the light do not work yet. Everything not marked Seen is proven, at most, in an emulator of the HD2, the Mozart's sister phone.
 - **Before trying anything, read "Not to try again"** (below). Each item there cost time once.
 - **Never write "works on the Mozart"** unless it was seen on a Mozart. Say "works in qemu-hd2" or "read from the ROM".
 - **Never commit ROM files or anything cut from them**: HTC's NBH files, `rtecdc1.bin`, `nvram.txt`, HTC's DLLs, disassembly of them. Short findings (a pin, a register, an address, a constant) are fine.
@@ -36,7 +36,7 @@ HTC 7 Mozart, model T8698 (also T8697, T8699, "HD3"); ids `MOZA1000` and `PD67**
 | Screen | 3.7 inch, 480 x 800 | Source |
 | WiFi and Bluetooth | Broadcom BCM4329 revision B1, one chip | ROM |
 | Bluetooth | 2.1, classic only, no LE | Source |
-| Touch | An Atmel maXTouch at I2C 0x4A **or** a Cypress TrueTouch: the ROM's driver handles both, so two digitisers were made. Bootloader: `TOUCH C1(v69)` | ROM; which one the test phone has: Unknown |
+| Touch | **A Cypress TrueTouch** (CY8CTMA300, its third-generation protocol), firmware 0x69, at I2C 0x67 on the first bus. The bootloader's `TOUCH C1(v69)`: its own strings name A1 Atmel, C1 Cypress, S1 Synaptics. The ROM carries drivers for more than one maker; the Mozart's is `8K_touchpdd_res.dll` | Bootloader Seen; the rest ROM |
 | Sound | A Texas Instruments codec at I2C 0x18 (the TLV320AIC3254 kind), a speaker amplifier and a headset one | ROM |
 | Light and proximity sensor | Intersil ISL29028 | ROM |
 | Compass | AKM AK8975B | ROM |
@@ -78,7 +78,8 @@ Windows' device table in `nk.exe` (at 0x80506e20, 67 rows of virtual, physical /
 | 94 | Volume up | ROM |
 | 41 | Volume down | ROM |
 | 151, 152 | The camera key's two levels. Which is the half press is **Guessed** (the device tree has 151 half, 152 full) | ROM for the pair |
-| 40 | Near the headphone socket's code in the key driver's table; what it is: Unknown | ROM |
+| 40 | The touch chip's interrupt, low while it has news, a level | ROM (`8K_touchpdd_res.dll`) |
+| 154, 34 | The touch chip's power (high for on) and reset (low to hold it) | ROM |
 | 127 | WiFi power (WIFI_EN), high for on; the ROM waits 200 ms before and 120 ms after | ROM: `msm7x00_sdhc.dll` says "WIFI_EN output high" beside setting pin 127 to 1 |
 | 37 | WiFi interrupt, high while the chip has something to be read | ROM, two: `bcmsddhd.dll` sets it as its interrupt; the SD driver parks it with a pull-down when WiFi is off; `nvram.txt` says the chip drives its line high |
 | 51 to 56 | WiFi's SD bus (first controller): 56 the clock, no pull; 51 to 55 pulled up; function 1 | ROM; the same as the HD2 |
@@ -87,7 +88,6 @@ Windows' device table in `nk.exe` (at 0x80506e20, 67 rows of virtual, physical /
 | 39 | An interrupt `battery.dll` sets up (input, low, level); what drives it: Unknown | ROM |
 | 100 | The vibration motor on the HD7 and the HD2. On the Mozart probably **not**: the ROM's DEX driver has "Turn on Vibrator Motor", so the motor may be the radio side's. The Mozart's radio side refuses to set it as an output at every start (the first "no" of each start); the kernel then sets it itself. Whether the motor buzzes: Unknown | Guessed (100); the doubt ROM; the refusal **Seen** |
 | 95, 96 | The I2C bus (the charger, the MicroP). The radio side **says yes** to setting these two | **Seen** |
-| Touch chip's interrupt and reset | Unknown | |
 
 How the ROM's GPIO driver (`gpio.dll`) is called, for anyone reading more drivers: it hands out a table of functions (+12 set an output, +20 set a pin up, +28 enable its interrupt). Set-up flags: 0x1000 direction given, with 0x8000 an output; 0x2000 polarity given, with 0x10000 positive; 0x4000 kind given, with 0x20000 an edge. Pin groups: 0-15, 16-42, 43-67, 68-94, 95-103, 104-121, 122-152, 153-164.
 
@@ -122,7 +122,7 @@ Read from the ROM's `OEM_Misc.dll` (the DEX driver) and `battery.dll`. **ROM.** 
 | The block | 0x001EFE00 in the shared memory: +0x00 command (bit 8 set: data goes with it), +0x04 status (0x200 failed, 0x100 data came back), +0x08 a serial number the host increments, +0x0C the radio side's copy when it has answered, +0x10 the battery readings, +0x20 data, +0x24 data back, +0x28 what the radio side says unasked |
 | Ringing it | Write 1 to 0xAC100410 (the radio side's interrupt 4) |
 | Battery command | 0x8A. Five 16-bit ADC values come back at 0x001EFE10: battery id, temperature, voltage, current, one more |
-| Other commands seen | 0x15 and 0x16, PMIC regulators on and off with a bit mask; 0x8E, restart the ARM9 |
+| Other commands seen | 0x15 and 0x16, PMIC regulators on and off with a bit mask; 0x8E, restart the ARM9; **0x14, power off**: sent by hand over the cable on 8 December it switched the phone off at once (with the USB cable in, it came straight back on) |
 | ADC reference | The word at 0x001EF2E0 (1250) |
 | Voltage | mV = raw x 1340 / reference |
 | Current | mA = (raw - 2816) x 1.0254. Which sign is charging is **Inferred** |
@@ -153,7 +153,7 @@ The tilt sensor's axes: `accpdd_htc.dll` hands Windows Phone X/1000, **-Y/1000**
 | What | Value | How sure |
 |---|---|---|
 | Chip | BCM4329 revision B1 (Bluetooth firmware `BCM4329B1_002.002.023.0436.0438.hcd`; `nvram.txt` devid 0x432f) | ROM |
-| Firmware | `rtecdc1.bin`, 257,486 bytes, version 4.218.234.4 of 28 June 2010 | ROM |
+| Firmware | **Inside Windows' WiFi driver `bcmsddhd.dll`**: 4.218.234.15, 259,940 bytes from offset 0x5ea74, an "ndis-vista" build for Windows' Native 802.11. `kernel/wifi-firmware.mjs` cuts it out of your own ROM. **Not** the ROM's `rtecdc1.bin` (4.218.234.4, 257,486 bytes, 28 June 2010): that is a factory test build (MFGTEST), which loads, scans and answers and never joins | ROM; Seen (8 Dec) |
 | NVRAM | `nvram.txt`, 787 bytes: boardtype 0x4b9, 37.4 MHz crystal, `sd_oobonly=1` (interrupt on its own pin), `sd_gpout=0`, `sd_gpval=1` | ROM |
 | Bus | First SD controller (0xA0300000), GPIO 51 to 56 | ROM |
 | Power, interrupt | GPIO 127 high for on; GPIO 37 high while there is something to read | ROM (two for 37) |
@@ -168,8 +168,14 @@ If the Mozart's own firmware will not talk on the phone, the fallback is `brcmfm
 
 - **The chip comes up**: found on the first SD controller once the kernel set its clock, the Mozart's own 2010 firmware loaded and answering. So the pins (127, 37), the bus and the firmware are right.
 - **One refused question stopped the whole driver** (third start): brcmfmac asks the firmware `per_chan_info` (each channel's radar and passive flags); the 2010 firmware refuses it (-52, -EBADE) and `brcmf_construct_chaninfo` returned that error, so `Setting wiphy bands failed` and then `dongle is not responding`. `patches/brcmfmac-per-chan-info.patch`: a refusal is asked once more with the bare channel number, and if refused again the channel is taken as plain (2.4 GHz channels 1 to 13 are). With it the driver comes up on the phone.
-- **Joining a WPA2 network fails before the handshake** (fourth and fifth starts): Starnet OS's "Could not find it" is its word for a join the driver says failed before any WPA2 message, not a wrong password. The network was heard at the same time by a PC on 2.4 GHz channel 9 at -49 dBm, and the phone's own scan sees networks (6 at the fifth start). brcmfmac gives the same status (16) for every failed join, so the chip's own reason is still unknown. Each try also logs `join_pref error (-52)`: the 2010 firmware refuses that setting, which brcmfmac takes as a warning (in the emulator a refused `join_pref` alone does not stop a join). **This was the first WPA2 join through brcmfmac on this firmware anywhere**: the emulator's access point is open, so the settings Starnet OS hands the driver (WPA2, CCMP, PSK, its RSN words) are as much a suspect as the chip.
-- **Reading why**: `CONFIG_BRCMDBG=y` is built in, silent until `/sys/module/brcmfmac/parameters/debug` is written (0600, at run time, over the cable); its `FWCON` bit also brings the chip's own console into the kernel log.
+- **Joining a WPA2 network failed** (fourth and fifth starts): Starnet OS's "Could not find it" is its word for a join the driver says failed before any WPA2 message. brcmfmac gives the same status (16) for every failed join, and each try also logs `join_pref error (-52)` (a refused setting, taken as a warning; not a cause). **Found on 8 December over the cable, four causes**, each proved on the live phone:
+  1. **The firmware was a factory test build.** The ROM's `rtecdc1.bin` (4.218.234.4) is MFGTEST. The firmware Windows Phone loads is inside `bcmsddhd.dll`, 4.218.234.15 (above).
+  2. **That firmware hands data up as 802.11 frames, not Ethernet.** On SDPCM channel 2, BDC flags 0x10: frame control `08 42` (data from the access point, the Protected bit still set though the chip has decrypted it, no IV), address 1 the destination, 2 the access point, 3 the source, the SNAP header `AA AA 03 00 00 00` and the ethertype, the body, then **45 bytes of the firmware's own receive status** (`06 00 00 00 0a <signal> ff ff ff 01 00 00 00 10 00`, a 24-byte copy of the 802.11 header, `03 00 e5 d2 00 00`). Windows' driver strips the 45 from any data frame of 59 bytes or more. brcmfmac read each as Ethernet, so every DHCP answer was nonsense. Events still come on channel 1 as Ethernet 0x886c. `patches/brcmfmac-native-80211.patch` turns such frames back into Ethernet and leaves anything else alone.
+  3. **It must be told which frames may go unencrypted**, in BDC flags bits 0 and 1 (DOT11_EXEMPT: 0 never, 1 always, 2 only while there is no key). Windows sends EAPOL with 1 until its pairwise key is in, then 2, and everything else with 0. brcmfmac sent 0, so the chip dropped message 2 of the handshake. The same patch marks EAPOL that way.
+  4. **The keys went in too early.** brcmfmac reports the join only after some slow questions to the chip, about 30 ms after the whole handshake; cfg80211 refuses a key before that report, so the keys from message 3 were thrown away. Starnet OS's `os/wifi.c` now holds them until the join is reported.
+- **How it was proved without a flash**: the phone's kernel lets `/dev/mem` write its own code (STRICT_DEVMEM off, `rodata=off`, KALLSYMS to find a function; virtual 0xc0000000 is physical 0x20000000). One instruction in `brcmf_proto_bcdc_txdata` (the BDC flags, `movne r2,#16`, 0x13a02010) was set to give 0x12, 0x11 and 0x10 by turns over the cable, and put back after. With the handshake frames marked, the router sent message 3 with its MIC good (so the key built into the image is right); with the data frames turned back into Ethernet, it offered the phone an address. **The built patch itself is proved only in the emulator** (its chip taught to hand up 802.11 frames as the phone's does: the old kernel then got no address there either, and the new one does).
+- The phone's MAC is `00:11:22:33:44:55`, the NVRAM's placeholder; Windows takes the real one from elsewhere, still to find.
+- **Reading the driver**: `CONFIG_BRCMDBG=y` is built in, silent until `/sys/module/brcmfmac/parameters/debug` is written (0600, at run time, over the cable); 0x88 gives the transmitted and received frame dumps; its `FWCON` bit also brings the chip's own console into the kernel log.
 - The firmware's strings include `chanspecs`, `chanspec`, `per_chan_info`, `join_pref`, `rxchain`, `roam_off` and `country`: the settings it knows by name. Knowing a name is not saying yes (`per_chan_info` is there and was refused). brcmfmac's chanspec for a 2.4 GHz channel at 20 MHz is 0x2B00 plus the channel.
 - Starnet OS's WiFi sleeps with the screen: with the screen off it makes no new tries and prints no new lines. Wake the screen before reading anything about WiFi.
 
@@ -268,8 +274,13 @@ The values come from the HD2's own Android kernel (`clock-wince.c`, the same chi
 | `patches/ci-hdrc-msm-vbus-always.patch` | `starnet,vbus-always`: the USB cable taken as always in, as nothing tells the controller on the Mozart |
 | `patches/brcmfmac-per-chan-info.patch` | A refused `per_chan_info` asked once more the older way, then the channel taken as plain, so the driver no longer stops on it |
 | `patches/g-serial-composite.patch` | g_serial with more than one port says class EF/02/01, so Windows gives each port its own COM port |
-| `patches/i2c-qsd8250-pin-mux.patch` | **New 8 December, being tested on the phone.** The Leo I2C driver switched its two pins the wrong way round: its bus recovery left pins 95 and 96 as plain outputs driven low, so once one recovery had run the bus was dead for good (the charger stopped answering). Read over the cable on the phone |
-| `src/drivers/starnet/power-key-off.c` | **New 8 December, being tested.** The power key held 12 s switches the phone off whatever user space is doing, so a hung system does not mean taking the battery out. Starnet OS does the same itself at 10 s |
+| `patches/i2c-qsd8250-pin-mux.patch` | **New 8 December, built, passes every emulator job, not yet on the phone.** The Leo I2C driver switched its two pins the wrong way round: its bus recovery left pins 95 and 96 as plain outputs driven low, so once one recovery had run the bus was dead for good (the charger stopped answering; read over the cable on the phone). Turning that branch round alone was tried in the running kernel and is **not enough**: after a recovery the radio side refuses to set the pins back to I2C, words it said yes to at start. The patch now also writes the pin function back itself |
+| `patches/brcmfmac-native-80211.patch` | brcmfmac taught the Mozart's real firmware: data handed up as 802.11 frames with 45 bytes of status after, turned back into Ethernet (anything else left alone); EAPOL marked as allowed unencrypted (1, then 2 once keyed), the rest 0 ("WiFi", above). Passes every emulator job; on the phone proved only by hand, one instruction at a time |
+| `src/drivers/starnet/cy8c-touch.c` | **New 8 December, not yet on the phone.** The touch screen: the Cypress TrueTouch's third-generation protocol, written from the ROM's `8K_touchpdd_res.dll` alone (no datasheet was read) and checked against Linux's own `cyttsp_core.c`, which speaks the same protocol but was not used: it gives the chip's bootloader 20 ms where Windows waits 500, and has nothing for an interrupt that never comes (`starnet,cy8ctma300`). Switching on as Windows does: both pins low first (GPIO 154 power off, GPIO 34 reset held), 200 ms, power on, 200 ms, reset let go, 200 ms. The bootloader left with `00 FF A5 00 01 02 03 04 05 06 07`, 500 ms, then operating mode 0x04. Each interrupt (GPIO 40, low level) reads a 32-byte frame; the handshake (bit 7 of the host mode turned over and written back) is done only on frames with no finger, as Windows does. The interrupt is backed up by a look every 50 ms until the first interrupt comes; a storm of over 80 interrupts a second with no finger switches to reading every 20 ms; after 20 failed reads in a row it looks once a second, as the bus is the charger's too. Every line it logs starts `touch:`, its errors show on THE KERNEL SAID, and it never stops the boot. Its own numbers turned to the screen's: x = (x - 15) * 479 / 994, y = (y - 6) * 799 / 894. Below y 810 are the three touch keys: Back for x 15 to 159, Start 160 to 319, Search 320 to 473 (KEY_BACK, KEY_HOMEPAGE, KEY_SEARCH) |
+| `src/arch/arm/boot/dts/qcom/qcom-qsd8250-starnet-hd2t.dts` | The `hd2m` test tree (the HD2 with the Mozart's WiFi pins, charger and battery) plus the Cypress chip on the first I2C bus, for the `touch` test. Its key matrix is cut to columns 41 and 42, since GPIO 40 is one of the HD2's key matrix lines in qemu-hd2 |
+| `touch/qemu-hd2-cypress.patch` | A stand-in CY8CTMA300 in qemu-hd2 that answers as the ROM's driver expects the chip to |
+| `vm/touch.sh`, `touch-in.sh` | `kbuild.mjs touch`: taps and the three keys through the stand-in, read back from Starnet OS; then once more with the interrupt pin dead from boot, the chip read by looking; 31 checks |
+| `src/drivers/starnet/power-key-off.c` | **New 8 December, not yet on the phone.** The power key held 12 s switches the phone off whatever user space is doing (`orderly_poweroff`, which on the Mozart goes through DEX command 0x14), so a hung system does not mean taking the battery out. Starnet OS does the same itself at 10 s, with a count on the screen from 3 s |
 | `patches/qemu-hd2-bcm4329.patch` | qemu-hd2's BCM4329 model made to answer brcmfmac as the real chip would |
 | `moz/qemu-hd2-mozart.patch` | Test stand-ins in qemu-hd2: the WiFi on pins 127 and 37, a TPS65200, a radio side answering DEX 0x8A (`-M htcleo,mozart=on`) |
 | `tilt/qemu-hd2-gsensor.patch` | A BMA150 behind qemu-hd2's MicroP |
@@ -277,6 +288,7 @@ The values come from the HD2's own Android kernel (`clock-wince.c`, the same chi
 | `sdcard.mjs` | Puts a built NBH on the SD card in the PC's reader as `MOZAIMG.nbh` and checks its sha256 there (`put`), puts the stock ROM back (`stock`), or wipes it (`wipe`). It never flashes |
 | `romlook.mjs` | Reads a module cut from the ROM: `imports` (every function it takes from another module, with every place that calls it), `calls`, `words`, `strings` (plain and wide). How the USB driver was found to use ONCRPC |
 | `wifi-block.mjs` | Makes the 512-byte WiFi block laid into the image for a first start with no touch: the name and the key made from the password (PBKDF2), never the password |
+| `wifi-firmware.mjs` | Cuts the real WiFi firmware (4.218.234.15) out of your own ROM's `bcmsddhd.dll` and checks its sha256. The firmware itself is never in this repo |
 | `os/cable.c`; `cable/phone.mjs`, `cable/serial-tcp.ps1`, `cable/usb-ports.ps1` (from the repo's root) | The cable: the phone's side, the PC's side, the bridge from a Windows COM port to the client, and what each PC port feels |
 
 ## Not to try again
@@ -300,6 +312,11 @@ Each of these was tried, ruled out or misread once. "Seen" means on the phone.
 15. **Crediting one change for USB coming up.** Which cable was in at the second and third starts was never written, so which change USB needed is not known. If USB goes quiet, try the cable first.
 16. **Hunting for a 1.28 bootloader package, a goldcard or a bigger USB stick for the unlock.** None was needed (GUIDE.md). Flashing from the PC over USB was never tried and never needed: every flash goes from the SD card.
 17. **Scanning the ROM for pin tables by byte pattern.** It gave false finds. Go from a driver's own strings to the code that uses them.
+18. **The ROM's `rtecdc1.bin` as the WiFi firmware.** It is a factory test build: it loads, scans and answers, and never joins. Use the one inside `bcmsddhd.dll` (`kernel/wifi-firmware.mjs`). Seen.
+19. **Suspecting the password, the key or the RSN words for the failed join.** The key is right: with the handshake frames marked, the router sent message 3 with its MIC good. The chip itself had dropped message 2, as it sends an unencrypted frame only when told it may. Seen.
+20. **Reading the chip's data as Ethernet.** This firmware hands each data frame up as 802.11 with 45 bytes of status after it. Seen.
+21. **Putting the keys in as soon as message 3 is checked.** The kernel refuses a key until brcmfmac has reported the join, about 30 ms after the whole handshake. Seen.
+22. **Leaving a pin to the radio side once the kernel has set it itself.** The I2C recovery takes pins 95 and 96 as GPIOs; afterwards the radio side refuses to set them back to I2C. Seen.
 
 ## Traps and fixes
 
@@ -382,6 +399,10 @@ Problems already found and solved, so they need not be solved again.
 58. **Line endings**: Windows `.cmd` files must be CRLF; the build machine's `vm/*.sh` must stay LF.
 59. **A photo shown in a chat is not a file.** Save every phone photo and film as it arrives; and check you were handed the newest one.
 60. **Rerun a failed emulator run once before blaming the code.** `wifi-test.mjs` gave 12 of 21 once and 21 of 21 on the rerun; `refuse` once stalled before READY and passed at once on the rerun.
+61. **A factory test firmware looks alive.** It loaded, scanned, named the network and answered every question, and the join still failed every time. When a chip answers and never does its one real job, ask whether its firmware is the one the phone's own system loads.
+62. **Try one instruction in the running kernel before building a new one.** `/dev/mem` can write the kernel's own code on this build; one word changed and put back over the cable proved the exemption bits in minutes, with no flash. Write down the word as it was first.
+63. **Make the stand-in hand up what the phone hands up.** The emulator's chip gave Linux Ethernet, so every join there worked; taught to give 802.11 frames as the phone's firmware does, the old kernel failed there just as on the phone, and only then was the fix tried.
+64. **On the qsd8250 a pin cannot be both in a pin state and claimed as a GPIO.** A device tree node with a `pinctrl-0` state and a GPIO claim on the same pin is refused when the driver asks for the pin; the touch chip's reset and interrupt are claimed as GPIOs alone.
 
 ## Starnet OS in brief
 
@@ -459,14 +480,14 @@ The kernel build machine is Alpine Linux 3.24 for x86 in QEMU with the Windows h
 | Battery and charging | Yes (pretend files) | Yes: the HD2's gauge; and the Mozart's charger and DEX battery against stand-ins | **Seen**: the battery reads (DEX) and it charges at 500 mA from a PC's port |
 | USB: enumeration and the cable | Yes (the cable, 42 checks) | No (its PHY model never wakes) | **Seen**: high speed, and `report` read over the cable |
 | WiFi: the chip and its firmware | | Yes | **Seen** |
-| WiFi: joining and reaching a station | Yes (WPA2 against real hostapd) | Yes (open network; the Mozart's own firmware; the Mozart's pins against stand-ins) | **No**: a WPA2 join fails before the handshake |
+| WiFi: joining and reaching a station | Yes (WPA2 against real hostapd) | Yes (open network; the Mozart's own firmware; the Mozart's pins against stand-ins; since 8 Dec the chip handing up 802.11 frames as the phone's does) | **By hand only** (8 Dec): with the fixes made one instruction at a time in the running kernel, the handshake completed and the router offered an address. The built fixes are not yet flashed |
 | Tilt sensor and auto-rotate | Yes (a stand-in) | Yes (a stand-in behind the MicroP) | Found (`tilt /dev/input/event1`); turning not checked |
 | The internal card | | Yes (the emulator's card) | **No**: no card answers on the second SD controller |
-| Touch | Yes (QEMU's tablet) | No driver | No driver |
+| Touch | Yes (QEMU's tablet) | Yes (a stand-in Cypress chip; taps and the three keys, 31 checks) | Not yet: the driver is built (8 Dec), not flashed |
 | Sound | Yes (the PC's speakers, or files in the tests) | No driver | No driver |
 | The SIM | No | No | No |
 
-The stand-ins in qemu-hd2 were made from the same reading of the ROM and the datasheet as the drivers. A pass shows the drivers do what was intended, not that the phone behaves the same.
+The stand-ins in qemu-hd2 were made from the same reading of the ROM (and, for the charger, its datasheet) as the drivers. A pass shows the drivers do what was intended, not that the phone behaves the same.
 
 ## The first start on the phone (5 December 2026)
 
@@ -495,7 +516,7 @@ Each from the SD card under HSPL, as the first. Every image held a WPA2-only tes
 | Second (6 Dec, morning) | The clocks and pins set by the kernel | **Charging works** (500 mA from a PC's port). The battery reads. USB: the serial gadget ready, then nothing on the PC. WiFi: no station. No internal card. Radio side: 6 yes, 9 no |
 | Third (6 Dec, afternoon) | The cable taken as always in; THE KERNEL SAID on the lock screen | USB "powered", nothing on the PC. **The WiFi chip up**, its firmware loaded and answering, then brcmfmac stopped on `per_chan_info`. The light refused, its errors filling the screen |
 | Fourth (6 Dec, night) | WiFi past `per_chan_info`; USB's registers on the lock screen; the PHY's start sequence; the cable over WiFi | **USB in device mode**, the PHY awake. Two cables gave SE1 and J and the PC saw nothing; **the third cable: the PC enumerated the phone at high speed**, as one COM port. WiFi: the join fails before the handshake |
-| Fifth (8 Dec) | Two COM ports (EF/02/01) and a serial number; brcmfmac's debug switch | **The PC reads the phone over the cable**: `report` gave the kernel log, pins, clocks, I2C scans, the battery, the radio side's answers and the screen in one go. Charging, 100 % on the cable. WiFi: 6 networks seen, the join still fails |
+| Fifth (8 Dec) | Two COM ports (EF/02/01) and a serial number; brcmfmac's debug switch | **The PC reads the phone over the cable**, on its own COM port, all day: `report` (the kernel log, pins, clocks, I2C scans, the battery, the radio side's answers and the screen in one go), `peek`, `poke`, `i2c`, `exec`. Charging, 100 % on the cable. WiFi: the join's four causes found and each fix proved by hand in the running kernel (above). The I2C bus died after its first recovery (the pin bug, above). DEX 0x14 switched the phone off |
 
 The registers from the fourth start's lock screen, for anyone working on chipidea on this chip: no cable, USBCMD 00010001, USBSTS 00000480, PORTSC 8c000004, OTGSC 003d3120, USBMODE 1a, ULPI 28106c04, GENCONFIG_2 0; with a cable, PORTSC 80000c05 and OTGSC 003d2d20.
 
@@ -513,7 +534,7 @@ What the first start was planned to answer, in order (answered above for 1 to 4)
 
 Also: the tilt sensor's chip id line (`tilt sensor behind the MicroP, chip id 0x..`), which SD controller finds the hidden card, whether 0x27A00000 to 0x28000000 is rightly kept out, the light (0x51 or not), which camera pin is the half press, the motor.
 
-Since the fifth start, 1 to 3 are answered yes (charging from the second start), 4 is half answered (the chip and firmware yes, the join no), and the light is answered no. Still open: **why a WPA2 join fails** (brcmfmac's debug and the chip's console, read over the cable), a night on the cable, the keys, whether the motor buzzes and the screen turns with the tilt sensor, the hidden card (no answer on the second SD controller at 400 or 144 kHz; at the first start its one answer, to the SDIO probe, was "no support for card's volts"), and the Mozart's own light command.
+Since the fifth start, 1 to 3 are answered yes (charging from the second start), 4 is half answered (the chip and firmware yes; the join only by hand, its fixes built but not yet flashed), and the light is answered no. Still open: **the built WiFi fixes on the phone** (`WIFI 5` with an address, then the cable over WiFi, then the phone's real MAC), the I2C bus surviving a recovery, the power key switching the phone off, **touch on the real glass**, a night on the cable, the keys, whether the motor buzzes and the screen turns with the tilt sensor, the hidden card (no answer on the second SD controller at 400 or 144 kHz; at the first start its one answer, to the SDIO probe, was "no support for card's volts"), and the Mozart's own light command.
 
 The screen shows the kernel log while it boots, so a photo of it tells what came up. `/dev/i2c-*`, `/dev/gpiochip*` and `/sys/kernel/debug/gpio` are built in, to list every chip and pin on the first start.
 
@@ -538,8 +559,8 @@ With `starnet.report=1` (on the Mozart's kernel line) the lock screen's foot car
 In rough order. Each is a port of something that worked under Linux on a sister phone (HD2, Nexus One, Desire), not an invention.
 
 1. ~~**The clocks, set by the kernel itself**~~: done 6 December; charging, USB and the WiFi chip came up on the phone with it. The radio side's yes and no are reported one by one.
-2. **The WPA2 join** (now first): switch on brcmfmac's debug over the cable, read the chip's own console, and compare what Starnet OS hands the driver (WPA2, CCMP, PSK, its RSN words) with what a working supplicant sends. An open test network would split the chip from the handshake in one try.
-3. **Touch**: the touch chip's interrupt and reset pins, from the ROM's `8K_touchpdd_res.dll`; then Linux's `atmel_mxt_ts` or `cyttsp`.
+2. ~~**The WPA2 join**~~: its four causes found on 8 December and each proved by hand on the phone; the fixes are built (`brcmfmac-native-80211.patch`, `os/wifi.c`, the firmware from `bcmsddhd.dll`). Next: flash them and see `WIFI 5` with an address; then the cable over WiFi; then the phone's real MAC address.
+3. **Touch**: the chip (a Cypress CY8CTMA300) and its three pins found in the ROM's `8K_touchpdd_res.dll`, and a driver written for it (`cy8c-touch.c`), passing against a stand-in in qemu-hd2 on 8 December. Next: see it on the real glass.
 4. **The light**: the Mozart's own MicroP command, from the ROM's `AllLedMgr` and `OEM_Misc`.
 5. **The hidden card**: first make it answer (its voltage range: the one answer at the first start was "no support for card's volts"); then wipe Windows Phone's lock with the SD standard's forced erase (CMD42), so settings and updates have somewhere to live.
 6. **Updates over WiFi**: Starnet OS fetched from the station; a newer kernel started by kexec. Over the USB cable `phone.mjs update` already runs a new Starnet OS with no flash, until the next restart.

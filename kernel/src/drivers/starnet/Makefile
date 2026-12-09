@@ -11,3 +11,5 @@ obj-$(CONFIG_COMMON_CLK)	+= qsd8250-direct-clk.o
 obj-$(CONFIG_I2C_HTC_MICROP)	+= microp-gsensor.o
 # the power key held 12 s switches the phone off, whatever user space is doing (8 Dec)
 obj-$(CONFIG_INPUT)		+= power-key-off.o
+# the touch screen and its three touch keys, a Cypress TrueTouch at 0x67 (8 Dec), as the Mozart's ROM drives it
+obj-$(CONFIG_I2C)		+= cy8c-touch.o

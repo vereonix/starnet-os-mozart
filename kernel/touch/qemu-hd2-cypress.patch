@@ -1,0 +1,480 @@
+Starnet (8 Dec 2026): a stand-in for the HTC 7 Mozart's touch chip in qemu-hd2, for the touch job (vm/touch-in.sh).
+Applies after moz/qemu-hd2-mozart.patch, on a copy of the emulator only. -M htcleo,mozart=on,cypress=on puts a
+Cypress TrueTouch (third generation protocol) at I2C 0x67, as the Mozart's ROM's touch driver (8K_touchpdd_res.dll)
+talks to it: powered by GPIO 154, held in reset by GPIO 34 low, its interrupt on GPIO 40, low while a frame waits.
+GPIO 40 is one of the HD2's key matrix lines in this emulator, so the keys leave it alone while the chip is there.
+In its bootloader out of reset (16 registers, its program's version 0x69); the exit command with the keys 0 to 7
+takes it to its program 300 ms later; then 32 byte frames, one finger. A finger: the pointer over the screen, or
+qom-set /machine cypress-touch "d <x> <y>" / "u" in the chip's own units (x 15..1009, y 6..900 over the screen and on
+to 1000 over the three touch keys). qom-set /machine cypress-irq dead leaves the interrupt pin dead, for the
+driver's way round one. Every write to the chip is logged (htcleo-cyttsp: ...).
+
+diff -ru a/src/qemu/hw/arm/htcleo/htcleo.c b/src/qemu/hw/arm/htcleo/htcleo.c
+--- a/src/qemu/hw/arm/htcleo/htcleo.c	2026-12-08 18:30:11.384092100 +0000
++++ b/src/qemu/hw/arm/htcleo/htcleo.c	2026-12-08 20:55:57.328813900 +0000
+@@ -116,7 +116,14 @@
+     int pcom;                   /* 0 answers, 1 notready, 2 noanswer, 3 refuses */
+     uint32_t tlmm_page[2];      /* refuses: the pin each pin setup block was last paged to */
+     I2CSlave *tps;
+-    uint32_t batt_temp_raw;     /* the thermistor's ADC value, 2048 is 25 C */
++    /*
++     * cypress=on (8 Dec 2026, with mozart=on): the Mozart's touch chip, a
++     * Cypress TrueTouch at 0x67, its interrupt on GPIO 40 (a key matrix
++     * line here, which the keys then leave alone), power 154, reset 34.
++     */
++    bool cypress;
++    I2CSlave *cyttsp;
++    uint32_t batt_temp_raw;    /* the thermistor's ADC value, 2048 is 25 C */
+     int cable;                  /* CABLE_NONE / CABLE_USB / CABLE_AC */
+     bool keys[HD2_NKEYS];
+     QemuInputHandlerState *kbd;
+@@ -201,6 +208,9 @@
+ {
+     for (int r = 0; r < 3; r++) {
+         int level = 1;
++        if (s->cypress && kp_rows[r] == 40) {
++            continue;           /* the Mozart's touch chip has this pin */
++        }
+         for (int k = 0; k < HD2_NKEYS; k++) {
+             if (!s->keys[k] || hd2_key_pos[k].row != r) {
+                 continue;
+@@ -377,6 +387,12 @@
+     if (pin == HTCLEO_GPIO_TS_POWER && s->ts) {
+         htcleo_ts_set_power(s->ts, msm_gpio_get_output(s->gpio, pin) == 1);
+     }
++    if ((pin == 154 || pin == 34 || pin == -1) && s->cyttsp) {
++        /* the Mozart's touch chip: power 154 high for on, reset 34 low holds it */
++        htcleo_cyttsp_set_pins(s->cyttsp,
++                               msm_gpio_get_output(s->gpio, 154) == 1,
++                               msm_gpio_get_output(s->gpio, 34) != 1);
++    }
+     if (pin == HTCLEO_GPIO_PS_HOLD && level == 0 &&
+         msm_gpio_get_output(s->gpio, HTCLEO_GPIO_PS_HOLD) == 0) {
+         /* PS_HOLD released: the PMIC cuts power */
+@@ -443,6 +459,19 @@
+ {
+     HtcleoMachineState *s = HTCLEO_MACHINE(qdev_get_machine());
+ 
++    if (s->cyttsp) {
++        /* the pointer over the screen to the Mozart's touch chip's own units:
++         * while the button is down, and once as it comes up */
++        static bool was_down;
++
++        if (s->touch_down || was_down) {
++            was_down = s->touch_down;
++            htcleo_cyttsp_touch(s->cyttsp, s->touch_down,
++                                15 + (s->touch_x - 6) * 994 / 570,
++                                6 + (s->touch_y - 6) * 894 / 946);
++        }
++        return;
++    }
+     if (s->ts && (s->touch_down || s->touch_x || s->touch_y)) {
+         htcleo_ts_touch(s->ts, s->touch_down, s->touch_x, s->touch_y);
+     }
+@@ -461,6 +490,13 @@
+     msm_gpio_set_input(s->gpio, HTCLEO_GPIO_TS_IRQ, level);
+ }
+ 
++/* the Mozart's touch chip's interrupt, GPIO 40, low while a frame waits */
++static void htcleo_cyttsp_irq(void *opaque, int n, int level)
++{
++    HtcleoMachineState *s = opaque;
++    msm_gpio_set_input(s->gpio, 40, level);
++}
++
+ static void htcleo_pmic_irq(void *opaque, int n, int level)
+ {
+     HtcleoMachineState *s = opaque;
+@@ -1434,6 +1470,13 @@
+             object_property_add_uint32_ptr(OBJECT(machine), "battery-temp-raw",
+                                            &s->batt_temp_raw,
+                                            OBJ_PROP_FLAG_READWRITE);
++            if (s->cypress) {
++                s->cyttsp = i2c_slave_create_simple(bus, TYPE_HTCLEO_CYTTSP,
++                                                    0x67);
++                qdev_connect_gpio_out_named(DEVICE(s->cyttsp), "irq", 0,
++                                qemu_allocate_irq(htcleo_cyttsp_irq, s, 0));
++                msm_gpio_set_input(s->gpio, 40, 1);
++            }
+         }
+         dev = DEVICE(i2c_slave_create_simple(bus, TYPE_HTCLEO_AKM, 0x1C));
+         qdev_connect_gpio_out_named(dev, "irq", 0,
+@@ -1569,6 +1612,51 @@
+     HTCLEO_MACHINE(obj)->mozart = v;
+ }
+ 
++static bool htcleo_get_cypress(Object *obj, Error **errp)
++{
++    return HTCLEO_MACHINE(obj)->cypress;
++}
++
++static void htcleo_set_cypress(Object *obj, bool v, Error **errp)
++{
++    HTCLEO_MACHINE(obj)->cypress = v;
++}
++
++/* its interrupt pin "on" or "dead" (left high whatever it has), from the test */
++static void htcleo_set_cypress_irq(Object *obj, const char *v, Error **errp)
++{
++    HtcleoMachineState *s = HTCLEO_MACHINE(obj);
++
++    if (!s->cyttsp) {
++        error_setg(errp, "no touch chip: start with mozart=on,cypress=on");
++    } else if (!strcmp(v, "on") || !strcmp(v, "dead")) {
++        htcleo_cyttsp_irq_on(s->cyttsp, v[0] == 'o');
++    } else {
++        error_setg(errp, "cypress-irq must be on or dead");
++    }
++}
++
++/*
++ * Starnet (8 Dec 2026): a finger on the Mozart's touch chip, set from the
++ * test: "d <x> <y>" down or moved to x, y in its own units (x 15..1009 and y
++ * 6..900 over the screen, y on to 1000 over the three touch keys), "u" lifted.
++ */
++static void htcleo_set_cypress_touch(Object *obj, const char *v, Error **errp)
++{
++    HtcleoMachineState *s = HTCLEO_MACHINE(obj);
++    int x, y;
++
++    if (!s->cyttsp) {
++        error_setg(errp, "no touch chip: start with mozart=on,cypress=on");
++    } else if (v[0] == 'u') {
++        htcleo_cyttsp_touch(s->cyttsp, false, 0, 0);
++    } else if (sscanf(v, "d %d %d", &x, &y) == 2) {
++        htcleo_cyttsp_touch(s->cyttsp, true, x, y);
++    } else {
++        error_setg(errp, "cypress-touch must be \"d <x> <y>\" or \"u\"");
++    }
++}
++
+ static void htcleo_set_modem_trace(Object *obj, bool v, Error **errp)
+ {
+     HTCLEO_MACHINE(obj)->modem_trace = v;
+@@ -1665,6 +1753,17 @@
+         "Starnet's stand-ins for the HTC 7 Mozart: WiFi power on GPIO 127 and "
+         "its interrupt on GPIO 37, a TPS65200 charger at I2C 0x6A, the battery "
+         "read over HTC's DEX link (A2M 4)");
++    object_class_property_add_bool(oc, "cypress", htcleo_get_cypress,
++                                   htcleo_set_cypress);
++    object_class_property_set_description(oc, "cypress",
++        "with mozart=on: Starnet's stand-in for the Mozart's touch chip, a "
++        "Cypress TrueTouch at I2C 0x67, its interrupt on GPIO 40 (taken from "
++        "the key matrix), power GPIO 154, reset GPIO 34; touched by the "
++        "pointer or with qom-set /machine cypress-touch \"d <x> <y>\" or \"u\"");
++    object_class_property_add_str(oc, "cypress-touch", NULL,
++                                  htcleo_set_cypress_touch);
++    object_class_property_add_str(oc, "cypress-irq", NULL,
++                                  htcleo_set_cypress_irq);
+     object_class_property_add_str(oc, "cable", htcleo_get_cable,
+                                   htcleo_set_cable);
+     object_class_property_set_description(oc, "cable",
+diff -ru a/src/qemu/hw/arm/htcleo/htcleo_i2cdev.c b/src/qemu/hw/arm/htcleo/htcleo_i2cdev.c
+--- a/src/qemu/hw/arm/htcleo/htcleo_i2cdev.c	2026-12-08 18:30:11.399623800 +0000
++++ b/src/qemu/hw/arm/htcleo/htcleo_i2cdev.c	2026-12-08 20:47:39.883179500 +0000
+@@ -803,6 +803,272 @@
+ }
+ 
+ /* ------------------------------------------------------------------ */
++/* Cypress TrueTouch, the HTC 7 Mozart's touch chip (Starnet)          */
++/* ------------------------------------------------------------------ */
++
++/*
++ * Starnet (8 Dec 2026), mozart=on,cypress=on: the Mozart's touch chip as its
++ * ROM's driver (8K_touchpdd_res.dll) talks to it, at 0x67.  It answers only
++ * while powered (GPIO 154 high) and not held in reset (GPIO 34 low); the board
++ * passes both in.  Out of reset it is in its bootloader: 16 registers from 0
++ * (file, status 0x11: running, its program good; the program's version 0x0069
++ * at 11 and 12).  The exit command, 00 FF A5 and the keys 0 to 7 written from
++ * register 0, takes it to its program 300 ms later (Windows waits 500), and it
++ * answers nothing in between; wrong keys are refused and logged.  Then 32
++ * bytes from register 0: the host mode, the mode, how many fingers, one
++ * finger's x and y (high byte first) and pressure, its id in the high nibble
++ * of byte 8.  Its interrupt pin (GPIO 40) is pulled low while a frame the host
++ * has not read waits, and let go once the host has read the finger count; a
++ * frame waits on each change of the finger and one on its lift.  Writes to the
++ * host mode are logged, the handshake bit's turns counted.  Its pin made dead
++ * leaves the pin high always, for the driver's way round a dead interrupt.
++ */
++#define CY_FRAME        32
++
++OBJECT_DECLARE_SIMPLE_TYPE(HtcleoCyttsp, HTCLEO_CYTTSP)
++
++enum { CY_OFF, CY_BL, CY_LEAVING, CY_RUN };
++
++struct HtcleoCyttsp {
++    I2CSlave parent_obj;
++    qemu_irq irq;
++    bool irq_on;
++    bool powered, held;
++    int state;
++    uint8_t bl[16];
++    uint8_t frame[CY_FRAME];
++    uint8_t ptr, start;
++    bool have_ptr;
++    uint8_t w[16];
++    int wn;                     /* data bytes written in this transfer */
++    bool pending, read_count;
++    unsigned handshakes, frames;
++    QEMUTimer *leave;
++};
++
++static void cy_update_irq(HtcleoCyttsp *s)
++{
++    qemu_set_irq(s->irq, !(s->irq_on && s->state == CY_RUN && s->pending));
++}
++
++static void cy_left(void *opaque)
++{
++    HtcleoCyttsp *s = opaque;
++
++    if (s->state != CY_LEAVING) {
++        return;
++    }
++    s->state = CY_RUN;
++    memset(s->frame, 0, sizeof(s->frame));
++    s->frame[30] = 0xF8;        /* act_dist, its default */
++    s->pending = false;
++    qemu_log("htcleo-cyttsp: running its program\n");
++    cy_update_irq(s);
++}
++
++void htcleo_cyttsp_set_pins(I2CSlave *d, bool power, bool held)
++{
++    HtcleoCyttsp *s = HTCLEO_CYTTSP(d);
++    bool was = s->powered && !s->held, now = power && !held;
++
++    if (power != s->powered || held != s->held) {
++        qemu_log("htcleo-cyttsp: power %s, reset %s\n", power ? "on" : "off",
++                 held ? "held" : "let go");
++    }
++    s->powered = power;
++    s->held = held;
++    if (now && !was) {
++        static const uint8_t bl[16] = {
++            0x00, 0x11, 0x20, 0x00, 0x01, 0x00, 0x01, 0x00,
++            0x03, 0x00, 0x01, 0x00, 0x69, 0x00, 0x00, 0x00,
++        };
++        memcpy(s->bl, bl, sizeof(bl));
++        s->state = CY_BL;
++        s->pending = false;
++        qemu_log("htcleo-cyttsp: out of reset, in its bootloader\n");
++    } else if (!now && was) {
++        s->state = CY_OFF;
++        timer_del(s->leave);
++        qemu_log("htcleo-cyttsp: %s\n", power ? "held in reset" : "off");
++    }
++    cy_update_irq(s);
++}
++
++void htcleo_cyttsp_touch(I2CSlave *d, bool down, int x, int y)
++{
++    HtcleoCyttsp *s = HTCLEO_CYTTSP(d);
++    uint8_t *f = s->frame;
++
++    if (s->state != CY_RUN) {
++        qemu_log("htcleo-cyttsp: touched while not running its program: "
++                 "nothing sent\n");
++        return;
++    }
++    memset(f + 2, 0, CY_FRAME - 2);
++    f[30] = 0xF8;
++    if (down) {
++        f[2] = 1;
++        f[3] = x >> 8;
++        f[4] = x;
++        f[5] = y >> 8;
++        f[6] = y;
++        f[7] = 0x40;
++        f[8] = 0x10;            /* finger id 1 */
++        qemu_log("htcleo-cyttsp: finger at %d,%d\n", x, y);
++    } else {
++        qemu_log("htcleo-cyttsp: finger lifted\n");
++    }
++    s->pending = true;
++    cy_update_irq(s);
++}
++
++static void cy_written(HtcleoCyttsp *s)
++{
++    static const uint8_t leave[11] = {
++        0x00, 0xFF, 0xA5, 0, 1, 2, 3, 4, 5, 6, 7
++    };
++
++    if (s->state == CY_BL) {
++        if (s->start == 0 && s->wn == 11 && !memcmp(s->w, leave, 11)) {
++            qemu_log("htcleo-cyttsp: the bootloader's exit command, its keys "
++                     "right: leaving it\n");
++            s->state = CY_LEAVING;
++            timer_mod(s->leave,
++                      qemu_clock_get_ms(QEMU_CLOCK_VIRTUAL) + 300);
++        } else {
++            qemu_log("htcleo-cyttsp: bootloader write from 0x%02x, %d bytes, "
++                     "REFUSED\n", s->start, s->wn);
++        }
++        return;
++    }
++    if (s->state != CY_RUN) {
++        return;
++    }
++    if (s->start != 0) {
++        qemu_log("htcleo-cyttsp: reg 0x%02x written, %d bytes, not "
++                 "modelled\n", s->start, s->wn);
++        return;
++    }
++    if ((s->w[0] ^ s->frame[0]) == 0x80) {
++        s->handshakes++;
++        qemu_log("htcleo-cyttsp: host mode 0x%02x, the handshake (%u)\n",
++                 s->w[0], s->handshakes);
++    } else {
++        qemu_log("htcleo-cyttsp: host mode 0x%02x\n", s->w[0]);
++    }
++    s->frame[0] = s->w[0];
++    if (s->w[0] & 0x01) {
++        qemu_log("htcleo-cyttsp: soft reset: back in its bootloader\n");
++        s->state = CY_BL;
++        s->pending = false;
++    } else if (s->w[0] & 0x70) {
++        qemu_log("htcleo-cyttsp: asked for mode %d, not modelled\n",
++                 (s->w[0] >> 4) & 7);
++    }
++    cy_update_irq(s);
++}
++
++static int cy_event(I2CSlave *i2c, enum i2c_event ev)
++{
++    HtcleoCyttsp *s = HTCLEO_CYTTSP(i2c);
++
++    switch (ev) {
++    case I2C_START_SEND:
++    case I2C_START_RECV:
++        if (s->state == CY_OFF || s->state == CY_LEAVING) {
++            return -1;          /* no answer */
++        }
++        if (ev == I2C_START_SEND) {
++            s->have_ptr = false;
++            s->wn = 0;
++        }
++        break;
++    case I2C_FINISH:
++        if (s->wn) {
++            cy_written(s);
++            s->wn = 0;
++        }
++        if (s->read_count) {
++            s->read_count = false;
++            s->pending = false;
++            s->frames++;
++            cy_update_irq(s);
++        }
++        break;
++    default:
++        break;
++    }
++    return 0;
++}
++
++static int cy_send(I2CSlave *i2c, uint8_t data)
++{
++    HtcleoCyttsp *s = HTCLEO_CYTTSP(i2c);
++
++    if (!s->have_ptr) {
++        s->ptr = s->start = data;
++        s->have_ptr = true;
++        return 0;
++    }
++    if (s->wn < (int)sizeof(s->w)) {
++        s->w[s->wn] = data;
++    }
++    s->wn++;
++    s->ptr++;
++    return 0;
++}
++
++static uint8_t cy_recv(I2CSlave *i2c)
++{
++    HtcleoCyttsp *s = HTCLEO_CYTTSP(i2c);
++    uint8_t r = s->ptr++, v = 0xFF;
++
++    if (s->state == CY_BL) {
++        v = s->bl[r & 15];
++    } else if (s->state == CY_RUN) {
++        v = s->frame[r & (CY_FRAME - 1)];
++        if (r == 2) {
++            s->read_count = true;
++        }
++    }
++    return v;
++}
++
++void htcleo_cyttsp_irq_on(I2CSlave *d, bool v)
++{
++    HtcleoCyttsp *s = HTCLEO_CYTTSP(d);
++
++    s->irq_on = v;
++    qemu_log("htcleo-cyttsp: its interrupt pin %s\n", v ? "on" : "dead");
++    cy_update_irq(s);
++}
++
++static void cy_init(Object *obj)
++{
++    HtcleoCyttsp *s = HTCLEO_CYTTSP(obj);
++
++    s->irq_on = true;
++    qdev_init_gpio_out_named(DEVICE(obj), &s->irq, "irq", 1);
++}
++
++static void cy_realize(DeviceState *dev, Error **errp)
++{
++    HtcleoCyttsp *s = HTCLEO_CYTTSP(dev);
++
++    s->leave = timer_new_ms(QEMU_CLOCK_VIRTUAL, cy_left, s);
++}
++
++static void cy_class_init(ObjectClass *oc, const void *data)
++{
++    I2CSlaveClass *k = I2C_SLAVE_CLASS(oc);
++
++    DEVICE_CLASS(oc)->realize = cy_realize;
++    k->event = cy_event;
++    k->send = cy_send;
++    k->recv = cy_recv;
++}
++
++/* ------------------------------------------------------------------ */
+ /* AKM8973 compass                                                     */
+ /* ------------------------------------------------------------------ */
+ 
+@@ -937,6 +1203,12 @@
+         .instance_size = sizeof(HtcleoTps),
+         .class_init = tps_class_init,
+     }, {
++        .name = TYPE_HTCLEO_CYTTSP,
++        .parent = TYPE_I2C_SLAVE,
++        .instance_size = sizeof(HtcleoCyttsp),
++        .instance_init = cy_init,
++        .class_init = cy_class_init,
++    }, {
+         .name = TYPE_HTCLEO_AKM,
+         .parent = TYPE_I2C_SLAVE,
+         .instance_size = sizeof(HtcleoAkm),
+diff -ru a/src/qemu/hw/arm/htcleo/htcleo_i2cdev.h b/src/qemu/hw/arm/htcleo/htcleo_i2cdev.h
+--- a/src/qemu/hw/arm/htcleo/htcleo_i2cdev.h	2026-12-08 18:30:11.411697100 +0000
++++ b/src/qemu/hw/arm/htcleo/htcleo_i2cdev.h	2026-12-08 20:47:39.885188800 +0000
+@@ -27,5 +27,16 @@
+ void htcleo_tps65200_set_cable(I2CSlave *tps, int cable);
+ /* x, y in controller units (6..576, 6..952) */
+ void htcleo_ts_touch(I2CSlave *ts, bool down, int x, int y);
++/*
++ * Starnet's stand-in for the HTC 7 Mozart's touch chip (8 Dec 2026): a
++ * Cypress TrueTouch, third generation protocol, at 0x67.
++ */
++#define TYPE_HTCLEO_CYTTSP "htcleo-cyttsp"
++/* its power pin on, its reset pin holding it */
++void htcleo_cyttsp_set_pins(I2CSlave *ts, bool power, bool held);
++/* a finger in its own units: x 15..1009, y 6..900 over the screen, on to 1000 over the touch keys */
++void htcleo_cyttsp_touch(I2CSlave *ts, bool down, int x, int y);
++/* its interrupt pin working, or dead (left high whatever it has) */
++void htcleo_cyttsp_irq_on(I2CSlave *ts, bool on);
+ 
+ #endif

@@ -8,11 +8,30 @@ bus was dead for good: "timed out waiting for bus not-busy", "bus still busy aft
 try (about five a second while the tilt sensor was read), the charger chip "did not answer", the charger UNKNOWN.
 Read over the cable on 8 Dec: pin 95's and 96's setup word 0xc0 (function 0, 8 mA), their output enable on, both
 low. Now 1 is I2C and 0 a plain pin, and probe asks for 1, which sends the radio side the same words as before.
-Applied by kernel/vm/kernel-in.sh, last in its list.
 
---- a/drivers/i2c/busses/i2c-qsd8250.c	2026-12-08 12:33:34.140757300 +0000
-+++ b/drivers/i2c/busses/i2c-qsd8250.c	2026-12-08 12:36:55.255928400 +0000
-@@ -222,11 +222,20 @@
+8 Dec, evening, tried on the phone by turning that branch round in the running kernel: not enough alone. The
+recovery's clocking by hand takes the two pins as GPIOs, and the pin driver (pinctrl-qsd8250-direct.patch: every
+pin set by the kernel itself once the radio side has said no to one) writes them as plain pins, 0xc0; the radio
+side then said no (-5) to the I2C words it had said yes to at start (0x5f1, 0x601, in its `asked` list), so the
+pins stayed plain and the bus dead. So the I2C function is also written straight in the first pin setup block, as
+the pin driver does: the pin to PAGE (0xA8E00040), the word to CONFIG (0x04: function 1, no pull, 2 mA; a write
+there was read back 0x04 on the phone), the pin's owner bit (0xA8E0011C for 95 to 103). Each refusal is said once
+a way, not five times a second. Not yet proved on the phone; in qemu-hd2 the I2C model does not look at the pins.
+Applied by kernel/vm/kernel-in.sh, tenth in its list.
+
+--- a/drivers/i2c/busses/i2c-qsd8250.c
++++ b/drivers/i2c/busses/i2c-qsd8250.c
+@@ -99,6 +99,9 @@
+ 	struct gpio_desc	*gpio_sda;
+ 	unsigned int		pin_scl;
+ 	unsigned int		pin_sda;
++	void __iomem		*tlmm;		/* Starnet: the first pin setup block */
++	bool			told_direct;
++	u8			told_refused;
+ 
+ 	struct i2c_msg		*msg;
+ 	int			rem;
+@@ -222,11 +225,58 @@
  	return IRQ_HANDLED;
  }
  
@@ -24,7 +43,45 @@ Applied by kernel/vm/kernel-in.sh, last in its list.
 + * once one recovery had run the bus was dead: "bus still busy after recovery, status 0xaf00" every try, the charger
 + * and the tilt sensor gone; read over the cable that day, pin 95's and 96's setup word 0xc0 (function 0, 8 mA), both
 + * driven low. Probe now asks for I2C, as it meant to.
++ *
++ * Starnet (8 Dec 2026, evening): and the I2C function is set here too, straight in the chip's first pin setup block,
++ * as pinctrl-qsd8250 sets a pin the radio side refuses (pinctrl-qsd8250-direct.patch): the pin's number to PAGE
++ * (0xA8E00040), its word to CONFIG after it (pull in bits 1:0, function 5:2, drive 8:6), then its owner bit (0x110
++ * on, one word a bank, as Set_GPIO_Owner in the Mozart's spl.bin). Seen on the phone that evening, with the branch
++ * above turned round in the running kernel: the recovery's clocking by hand takes the two pins as GPIOs, the pin
++ * driver (which sets every pin itself once the radio side has said no to one) writes them plain, 0xc0, and the radio
++ * side then said no to the I2C words it had said yes to at start (0x5f1, 0x601; -5), so the bus stayed dead. Only
++ * for pins of that block (0 to 15, 43 to 164); the QSD8250's I2C is on 95 and 96.
 + */
++#define QSD8250_TLMM1		0xa8e00000
++#define QSD8250_TLMM1_SIZE	0x200
++#define QSD8250_TLMM1_PAGE	0x40
++#define QSD8250_TLMM1_CONFIG	0x44
++
++static void msm_i2c_pin_direct(struct msm_i2c_dev *dev, unsigned int pin, u32 word)
++{
++	static const struct { u16 first, last, owner; } banks[] = {
++		{ 0, 15, 0x110 }, { 43, 67, 0x114 }, { 68, 94, 0x118 }, { 95, 103, 0x11c },
++		{ 104, 121, 0x120 }, { 122, 152, 0x124 }, { 153, 164, 0x128 },
++	};
++	unsigned long flags;
++	unsigned int i;
++
++	if (!dev->tlmm)
++		return;
++	for (i = 0; i < ARRAY_SIZE(banks); i++)
++		if (pin >= banks[i].first && pin <= banks[i].last)
++			break;
++	if (i == ARRAY_SIZE(banks))
++		return;
++
++	local_irq_save(flags);
++	writel(pin, dev->tlmm + QSD8250_TLMM1_PAGE);
++	writel(word, dev->tlmm + QSD8250_TLMM1_CONFIG);
++	writel(readl(dev->tlmm + banks[i].owner) | BIT(pin - banks[i].first), dev->tlmm + banks[i].owner);
++	local_irq_restore(flags);
++}
++
  static void msm_i2c_set_gpio_mux(struct msm_i2c_dev *dev, int mux_to_i2c)
  {
  	int ret_scl, ret_sda;
@@ -34,11 +91,41 @@ Applied by kernel/vm/kernel-in.sh, last in its list.
  		ret_scl = pcom_gpio_tlmm_config(MSM_GPIO_CFG(dev->pin_scl, 0, MSM_GPIO_CFG_OUTPUT,
  							       MSM_GPIO_CFG_NO_PULL, MSM_GPIO_CFG_8MA), 0);
  		ret_sda = pcom_gpio_tlmm_config(MSM_GPIO_CFG(dev->pin_sda, 0, MSM_GPIO_CFG_OUTPUT,
-@@ -450,7 +459,7 @@
+@@ -236,12 +286,22 @@
+ 							       MSM_GPIO_CFG_NO_PULL, MSM_GPIO_CFG_2MA), 0);
+ 		ret_sda = pcom_gpio_tlmm_config(MSM_GPIO_CFG(dev->pin_sda, 1, MSM_GPIO_CFG_INPUT,
+ 							       MSM_GPIO_CFG_NO_PULL, MSM_GPIO_CFG_2MA), 0);
++		/* Starnet: whatever it answered, the same here (function 1, no pull, 2 mA) */
++		msm_i2c_pin_direct(dev, dev->pin_scl, 1 << 2);
++		msm_i2c_pin_direct(dev, dev->pin_sda, 1 << 2);
++		if (!dev->told_direct && dev->tlmm) {
++			dev->told_direct = true;
++			dev_info(dev->dev, "pins %u and %u set to I2C here as well (Starnet)\n", dev->pin_scl, dev->pin_sda);
++		}
+ 	}
+ 
+-	if (ret_scl || ret_sda)
++	/* Starnet: said once a way, as a recovery runs several times a second while a bus is stuck */
++	if ((ret_scl || ret_sda) && !(dev->told_refused & BIT(!!mux_to_i2c))) {
++		dev->told_refused |= BIT(!!mux_to_i2c);
+ 		dev_warn(dev->dev,
+-			 "pcom_gpio_tlmm_config failed: mux_to_i2c=%d pin_scl=%u ret=%d, pin_sda=%u ret=%d\n",
++			 "pcom_gpio_tlmm_config failed: mux_to_i2c=%d pin_scl=%u ret=%d, pin_sda=%u ret=%d (said once)\n",
+ 			 mux_to_i2c, dev->pin_scl, ret_scl, dev->pin_sda, ret_sda);
++	}
+ }
+ 
+ static int msm_i2c_poll_notbusy(struct msm_i2c_dev *dev, bool warn)
+@@ -450,7 +510,12 @@
  	if (of_property_read_u32(devnode->of_node, "clock-frequency", &clock_freq))
  		clock_freq = MSM_I2C_DEFAULT_CLK_HZ;
  
 -	msm_i2c_set_gpio_mux(dev, 0);
++	/* Starnet: not requested, as pinctrl-qsd8250 holds the block; only PAGE, CONFIG and the owner words are used */
++	dev->tlmm = devm_ioremap(devnode, QSD8250_TLMM1, QSD8250_TLMM1_SIZE);
++	if (!dev->tlmm)
++		dev_warn(devnode, "the pin setup block could not be mapped: the I2C pins are left to the radio side\n");
++
 +	msm_i2c_set_gpio_mux(dev, 1);
  
  	ret = clk_prepare_enable(dev->clk);

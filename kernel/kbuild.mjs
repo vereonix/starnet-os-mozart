@@ -27,7 +27,23 @@ const FILES = {
   keycodemapdb: path.join(KB, 'dl/keycodemapdb/keycodemapdb-f5772a6.tar.gz'),      // QEMU's key tables, not in GitHub's archive
   init: path.join(TOOLS, 'out/init'),
 };
-const VMOD = ['virtio_blk', 'failover', 'net_failover', 'virtio_net', 'crc16', 'mbcache', 'jbd2', 'ext4', 'af_packet'];
+// The phone's versions (8 Dec; Vereonix: "start versioning the kernal/OS on the device so on the lock screen I can see what
+// version we're on"): each kernel built for the phone is the next number. kernel-in.sh asks GET /release for it and lays it
+// in the image as /etc/starnet/release (the number, then when, this PC's time), which Starnet OS shows on the lock screen
+// as SOS <n>. A number is kept in kernel/versions.json only once its job has ended well, so a build that fails
+// leaves it for the next. A versions.json that will not read gives no number at all, rather than starting again at 1.
+const VERSIONS = path.join(here, 'versions.json');
+const fnv32 = b => { let h = 0x811c9dc5; for (const x of b) h = Math.imul(h ^ x, 0x01000193) >>> 0; return h.toString(16).padStart(8, '0'); };
+function versions() {
+  if (!fs.existsSync(VERSIONS)) return { about: 'Each kernel built for the phone, numbered by kernel/kbuild.mjs (8 Dec 2026): Starnet OS shows the number on its lock screen as SOS <n>. Kept once its kernel job ended well; nbh.mjs pack adds the NBH made from it.', versions: [] };
+  const v = JSON.parse(fs.readFileSync(VERSIONS, 'utf8')); if (!Array.isArray(v.versions)) throw new Error('versions.json has no list'); return v;
+}
+function release() {
+  const n = versions().versions.reduce((m, x) => Math.max(m, x.n | 0), 0) + 1, d = new Date(), p2 = x => String(x).padStart(2, '0');
+  const init = fs.existsSync(FILES.init) ? fs.readFileSync(FILES.init) : null;
+  return { n, made: d.getFullYear() + '-' + p2(d.getMonth() + 1) + '-' + p2(d.getDate()) + ' ' + p2(d.getHours()) + ':' + p2(d.getMinutes()), init: init ? init.length + ' bytes, sum ' + fnv32(init) : null };
+}
+const VMOD =['virtio_blk', 'failover', 'net_failover', 'virtio_net', 'crc16', 'mbcache', 'jbd2', 'ext4', 'af_packet'];
 
 // ---- tar, read and written ------------------------------------------------------------------------
 function untar(buf) {
@@ -134,6 +150,8 @@ function serve(job, state) {
         return standIn().then(s => { const t = s(q.url); if (t == null) return send(404, 'no'); send(200, t, 'text/plain'); }, e => send(500, String(e.message)));
       }
       if (q.method === 'GET' && u === '/asks') return send(200, String(state.asks || 0), 'text/plain');
+      // this kernel's version (8 Dec, above): the same number however often a job asks
+      if (q.method === 'GET' && u === '/release') { try { state.release ||= release(); } catch (e) { console.log('kbuild: no version number: ' + e.message); return send(404, 'none'); } return send(200, state.release.n + '\n' + state.release.made + '\n', 'text/plain'); }
       // The WiFi network built into the test image (4 Dec): the block Setup-Handset-WiFi.cmd wrote on this PC's own
       // disk (kbuild\secret\wifi.blk: it holds the network's key, so never the share). KBUILD_WIFI_BLOCK names
       // another block (a test network), or "none" to build with no network in it.
@@ -184,7 +202,15 @@ export async function run(job, { timeoutMin = +process.env.KBUILD_MINUTES || 180
   const timer = setTimeout(() => { take(Buffer.from('\n## kbuild: out of time, stopped\n')); vm.kill(); }, timeoutMin * 60000);
   const code = await new Promise(ok => vm.on('close', ok)); clearTimeout(timer); server.close(); fs.closeSync(lf);
   if (state.exit !== 0 && !quiet) console.log('---- the last of the console ----\n' + tail.join('\n'));
-  return { exit: state.exit, qemu: code, got: state.got, log };
+  // the version kept, now that its kernel was built (8 Dec): with the Mozart image's sha256, which nbh.mjs pack looks for
+  if (state.exit === 0 && state.release) try {
+    const v = versions(), bin = path.join(OUT, 'starnet-mozart.bin');
+    const mozart = state.got.includes('starnet-mozart.bin') && fs.existsSync(bin) ? crypto.createHash('sha256').update(fs.readFileSync(bin)).digest('hex') : null;
+    v.versions.push({ n: state.release.n, made: state.release.made, job, init: state.release.init, mozart, nbh: [] });
+    fs.writeFileSync(VERSIONS, JSON.stringify(v, null, 1) + '\n');
+    if (!quiet) console.log('kbuild: this kernel is SOS ' + state.release.n + '.0 (kept in kernel/versions.json)');
+  } catch (e) { console.log('kbuild: SOS ' + state.release.n + '.0 could not be kept: ' + e.message); }
+  return { exit: state.exit, qemu: code, got: state.got, log, release: state.release?.n };
 }
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const job = process.argv[2];

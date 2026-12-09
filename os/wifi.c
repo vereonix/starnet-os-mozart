@@ -230,7 +230,7 @@ static void publish(void) {
 
 // ---- the WPA2 handshake -------------------------------------------------------------------------
 static const u8 OURIE[22] = { 48, 20, 1, 0, 0, 0x0F, 0xAC, 4, 1, 0, 0, 0x0F, 0xAC, 4, 1, 0, 0, 0x0F, 0xAC, 2, 0, 0 };
-static struct { u8 snonce[32], anonce[32], kck[16], kek[16], tk[16], ap[6], replay[8], gtk[32]; int ptk, keyed, heard, gidx, sentTwo, link; } hs;
+static struct { u8 snonce[32], anonce[32], kck[16], kek[16], tk[16], ap[6], replay[8], gtk[32], held[512], heldRsc[8]; int ptk, keyed, heard, gidx, sentTwo, link, hold, heldLen; } hs;
 static int keyIn(const u8 *peer, int idx, const u8 *k, const u8 *rsc) {
   mNew(fam, NLM_F_ACK, NL80211_CMD_NEW_KEY); m32(NL80211_ATTR_IFINDEX, ifx); mPut(NL80211_ATTR_KEY_DATA, k, 16); u8 i = idx; mPut(NL80211_ATTR_KEY_IDX, &i, 1); m32(NL80211_ATTR_KEY_CIPHER, CCMP);
   if (peer) mPut(NL80211_ATTR_MAC, peer, 6); else if (rsc) mPut(NL80211_ATTR_KEY_SEQ, rsc, 6);
@@ -262,6 +262,16 @@ static int hasRsn(const u8 *d, int n) {      // the handshake's own copy of the 
   return 0;
 }
 static int joinedNow;
+// The keys from 3 of 4, put in. The kernel takes them only once it has reported the join, and on the Mozart the chip's
+// report reached it about 30 ms after the whole handshake was done, so each key was refused (8 Dec, every join on the
+// phone): until the join is reported they are held, and put in when it is (onEvent), as wpa_supplicant waits too.
+static void keysIn(void) {
+  hs.hold = 0;
+  if (keyIn(hs.ap, 0, hs.tk, 0) || groupIn(hs.held, hs.heldLen, hs.heldRsc)) { dprintf(2, "WIFI key refused\n"); return; }
+  mNew(fam, NLM_F_ACK, NL80211_CMD_SET_STATION); m32(NL80211_ATTR_IFINDEX, ifx); mPut(NL80211_ATTR_MAC, hs.ap, 6);
+  u32 fl[2] = { 1u << NL80211_STA_FLAG_AUTHORIZED, 1u << NL80211_STA_FLAG_AUTHORIZED }; mPut(NL80211_ATTR_STA_FLAGS2, fl, 8); ask(0);
+  hs.keyed = 1; joinedNow = 1;
+}
 static void onEapol(u8 *p, int n, const u8 *from) {
   if (n < 99 || p[1] != 3 || p[4] != 2 || mem.open || !want) return;
   int info = p[5] << 8 | p[6], dl = p[97] << 8 | p[98], len = (p[2] << 8 | p[3]) + 4; if (len > n || 99 + dl > len || (info & 7) != 2 || !(info & 0x80)) return;
@@ -285,11 +295,9 @@ static void onEapol(u8 *p, int n, const u8 *from) {
   if (info & 8) {                                      // 3 of 4: the network proves it knows the password too
     if (memcmp(p + 17, hs.anonce, 32) || !hasRsn(plain, pl)) return;
     reply(0x030A, p + 9, 0, 0, 0);
-    if (hs.keyed) return;                              // 3 of 4 again: answered, its key never put in again
-    if (keyIn(hs.ap, 0, hs.tk, 0) || groupIn(plain, pl, p + 65)) { dprintf(2, "WIFI key refused\n"); return; }
-    mNew(fam, NLM_F_ACK, NL80211_CMD_SET_STATION); m32(NL80211_ATTR_IFINDEX, ifx); mPut(NL80211_ATTR_MAC, hs.ap, 6);
-    u32 fl[2] = { 1u << NL80211_STA_FLAG_AUTHORIZED, 1u << NL80211_STA_FLAG_AUTHORIZED }; mPut(NL80211_ATTR_STA_FLAGS2, fl, 8); ask(0);
-    hs.keyed = 1; joinedNow = 1;
+    if (hs.keyed || hs.hold) return;                   // 3 of 4 again: answered, its key never put in again
+    memcpy(hs.held, plain, pl); hs.heldLen = pl; memcpy(hs.heldRsc, p + 65, 8); hs.hold = 1;
+    if (hs.link) keysIn(); else dprintf(2, "WIFI keys held until the join is reported\n");
   } else if (hs.keyed && !groupIn(plain, pl, p + 65)) {  // the network changed its shared key
     reply(0x0302, p + 9, 0, 0, 0); pthread_mutex_lock(&wm); view.rekeys++; pthread_mutex_unlock(&wm); dprintf(2, "WIFI shared key changed\n");
   }
@@ -392,7 +400,9 @@ static void onEvent(void) {
     else if (g->cmd == NL80211_CMD_CONNECT && want) {
       struct nlattr *s = attr(a, al, NL80211_ATTR_STATUS_CODE), *m = attr(a, al, NL80211_ATTR_MAC);
       if (!s || *(uint16_t *)AD(s) || !m) { gone("Could not find it"); continue; }
-      hs.link = 1; joinEnd = now_ms() + 15000; memcpy(hs.ap, AD(m), 6); if (mem.open) joinedNow = 1;
+      hs.link = 1; joinEnd = now_ms() + 15000; if (hs.hold && memcmp(hs.ap, AD(m), 6)) hs.hold = 0;   // held keys for another box are dropped
+      memcpy(hs.ap, AD(m), 6); if (mem.open) joinedNow = 1;
+      if (hs.hold) keysIn();
     } else if (g->cmd == NL80211_CMD_DISCONNECT && want && hs.link) gone("Signal lost");
   }
 }

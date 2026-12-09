@@ -14,7 +14,7 @@ import { TOOLS, OUT } from './build.mjs';
 const here = path.dirname(fileURLToPath(import.meta.url)), PORT = Number(process.env.CABLE_TEST_PORT || 8901), CABLE = PORT + 4, U = 'http://localhost:' + PORT, pics = process.argv[2];
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'starnet-cable-'));
 const sleep = t => new Promise(r => setTimeout(r, t));
-const state = () => fetch(U + '/state').then(r => r.json());
+const state = (lines) => fetch(U + '/state' + (lines ? '?lines=' + lines : '')).then(r => r.json());
 let pass = 0, bad = 0;
 const check = (n, ok, extra) => { ok ? pass++ : bad++; console.log((ok ? 'ok    ' : 'FAIL  ') + n + (ok || !extra ? '' : '  ' + String(extra).slice(0, 300))); };
 const has = (rows, re) => rows.some(r => re.test(r));
@@ -127,11 +127,14 @@ try {
 
   // a new build of Starnet OS put on and run at once (the same program with a byte more, so its sum differs)
   const nb = path.join(tmp, 'init-next'); fs.writeFileSync(nb, Buffer.concat([init, Buffer.from('\n')]));
-  const startsBefore = (await state()).log.filter(l => l === 'STARNET OS starting').length;
+  // (8 Dec) the whole kept log, not the last 40 lines: a start after an update is over 40 lines (the sandbox's drivers said again)
+  const startsBefore = (await state(500)).log.filter(l => l === 'STARNET OS starting').length;
+  check('as built, its version is the sandbox image\'s, not a test', has((await c.cmd('hello')).rows, /^version SOS SANDBOX, \d+ [A-Z]{3} \d\d:\d\d \(as flashed; release SANDBOX,/));
   c = await update(c, nb, t => console.log('      ' + t));
   r = await c.cmd('hello'); const upNow = Number((/^os-up (\d+) s/m.exec(r.rows.join('\n')) || [])[1]);
   check('update: the new build runs, the cable back by itself', r.ok && has(r.rows, new RegExp('^build ' + (init.length + 1) + ' bytes, sum ' + fnv(fs.readFileSync(nb)).toString(16).padStart(8, '0'))) && upNow < 20, r.rows.join(' / '));
-  let st = (await state()).log; check('it started again as /init (the emulator saw it)', st.filter(l => l === 'STARNET OS starting').length > startsBefore || st.some(l => l === 'CABLE exec /tmp/init-new'));
+  check('and says it is a test, with when it was added (the lock screen\'s violet lines)', has(r.rows, /^version SOS SANDBOX TEST; ADDED \d+ [A-Z]{3} \d\d:\d\d, BUILT \d+ [A-Z]{3} \d\d:\d\d \(a test; release SANDBOX,/), r.rows.join(' / '));
+  let st = (await state(500)).log; check('it started again as /init (the emulator saw it)', st.filter(l => l === 'STARNET OS starting').length > startsBefore || st.some(l => l === 'CABLE exec /tmp/init-new'));
   r = await c.cmd('tap 240 650'); check('and the new one takes touch', r.ok && await waitPage(c, /^page HOME/) === true);
   const s3 = await screen(c); if (pics) fs.writeFileSync(path.join(pics, 'cable-3-after-update.png'), s3.png); check('and draws', s3.w === 480);
   r = await c.cmd('exec /tmp/none'); check('exec of nothing: refused, Starnet OS goes on', !r.ok && (await c.cmd('hello')).ok, r.end);

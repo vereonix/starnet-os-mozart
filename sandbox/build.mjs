@@ -39,9 +39,12 @@ const AP = [['Starnet Test', 6, 'wpa=2\nwpa_key_mgmt=WPA-PSK\nrsn_pairwise=CCMP\
 export function build() {
   fs.mkdirSync(OUT, { recursive: true });
   const zigDir = fs.readdirSync(path.join(TOOLS, 'zig'))[0], init = path.join(OUT, 'init');
+  // when this build was made, this PC's time (8 Dec, the version on the lock screen: os.c versionLook): compiled into Starnet
+  // OS as a bare number, YYYYMMDDHHMM (the compiler refuses __DATE__, and a number needs no quotes through Windows)
+  const d = new Date(), p2 = x => String(x).padStart(2, '0'), ymd = d.getFullYear() + p2(d.getMonth() + 1) + p2(d.getDate()), hm = p2(d.getHours()) + p2(d.getMinutes());
   const compile = (out, ...src) => {
   const r = spawnSync(path.join(TOOLS, 'zig', zigDir, 'zig.exe'), ['cc', '-target', 'arm-linux-musleabihf', '-mcpu=cortex_a8', '-Os', '-static', '-s', '-Wall', '-Wextra', '-Wno-missing-field-initializers',
-    '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections', ...src.map(f => path.join(here, f)), '-o', out],
+    '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections', ...(out === init ? ['-DSOS_BUILT=' + ymd + hm] : []), ...src.map(f => path.join(here, f)), '-o', out],
     { encoding: 'utf8', env: { ...process.env, ZIG_GLOBAL_CACHE_DIR: path.join(TOOLS, 'zig-cache'), ZIG_LOCAL_CACHE_DIR: path.join(TOOLS, 'zig-cache') } });
   if (r.error) throw r.error;
   if (r.stderr) console.log(r.stderr.trim());
@@ -52,7 +55,9 @@ export function build() {
   // the cable over WiFi's key (6 Dec, os/cable.c): a test key of the sandbox's own, made once, never the phone's
   // (kbuild\secret\cable.key); phone.mjs --key names it for a test
   const testKey = path.join(OUT, 'cable-test.key'); if (!fs.existsSync(testKey)) fs.writeFileSync(testKey, crypto.randomBytes(32).toString('hex') + '\n');
-  const keyFiles = [dir('etc'), dir('etc/starnet'), { name: 'etc/starnet/cable-key', mode: 0o100600, data: fs.readFileSync(testKey) }];
+  const keyFiles = [dir('etc'), dir('etc/starnet'), { name: 'etc/starnet/cable-key', mode: 0o100600, data: fs.readFileSync(testKey) },
+    // the version on the lock screen (8 Dec): the phone's images get a number from kbuild.mjs; the sandbox's say SANDBOX, and when
+    { name: 'etc/starnet/release', mode: 0o100644, data: Buffer.from('SANDBOX\n' + ymd.slice(0, 4) + '-' + ymd.slice(4, 6) + '-' + ymd.slice(6) + ' ' + hm.slice(0, 2) + ':' + hm.slice(2) + '\n') }];
   const image = cpio([dir('dev'), dir('proc'), dir('sys'), dir('mods'), ...keyFiles, { name: 'dev/console', mode: 0o20600, major: 5, minor: 1 },
     { name: 'init', mode: 0o100755, data: fs.readFileSync(init) }, { name: 'mods/list', mode: 0o100644, data: Buffer.from(mods.map(m => m.name).join('\n') + '\n') },
     ...mods.map(m => ({ name: 'mods/' + m.name, mode: 0o100644, data: m.data }))]);

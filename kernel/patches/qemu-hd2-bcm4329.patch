@@ -6,9 +6,11 @@ network's beacon elements in its scan record (its name), events in the 2010 layo
 and what such firmware lacks answered "unsupported" instead of a silent yes. Applied by kernel/vm/hd2-in.sh, which builds the emulator again when this file changes.
 6 Dec: three answers made as the Mozart's own firmware gave them on the phone: "per_chan_info" refused (the phone's
 WiFi stopped on it), "rxchain" unsupported, "join_pref" refused.
+8 Dec: data handed up as the Mozart's normal firmware (4.218.234.15) does on the phone: each frame as 802.11 from the
+access point, the LLC SNAP header, the body, and 45 bytes of the firmware's own receive status after it.
 
---- a/src/qemu/hw/arm/htcleo/bcm4329.c	2026-12-06 16:50:12.914950100 +0000
-+++ b/src/qemu/hw/arm/htcleo/bcm4329.c	2026-12-06 16:57:38.299848800 +0000
+--- a/src/qemu/hw/arm/htcleo/bcm4329.c
++++ b/src/qemu/hw/arm/htcleo/bcm4329.c
 @@ -51,9 +51,33 @@
      [CORE_D11]    = { 0x812, 16 },
      [CORE_SDIOD]  = { 0x829, 7 },
@@ -398,7 +400,50 @@ WiFi stopped on it), "rxchain" unsupported, "join_pref" refused.
              bcm_fill_bss_info(buf + 4);
          }
          return 0;
-@@ -997,7 +1213,7 @@
+@@ -932,15 +1148,40 @@
+            g_queue_get_length(&s->rxq) < RX_QUEUE_MAX / 2;
+ }
+ 
++/*
++ * Starnet, 8 Dec: the Mozart's normal firmware (4.218.234.15, a build for Windows' Native 802.11) hands up each data
++ * frame as 802.11, not Ethernet: a 24 byte header from the access point, the LLC SNAP header with the ether type,
++ * the body, then 45 bytes of its own receive status (seen on the phone; the Windows driver trims them). Events stay
++ * Ethernet, on their own channel. Made the same here, the 45 bytes as the phone sent them but for the header's copy.
++ */
+ static ssize_t bcm_receive(NetClientState *nc, const uint8_t *buf, size_t len)
+ {
+     Bcm4329State *s = qemu_get_nic_opaque(nc);
+     uint8_t bdc[BDC_HDRLEN] = { 0x10, 0, 0, (uint8_t)AP_RSSI };
++    static const uint8_t st_head[15] = { 0x06, 0, 0, 0, 0x0a, (uint8_t)AP_RSSI, 0xff, 0xff, 0xff, 0x01, 0, 0, 0, 0x10, 0 };
++    static const uint8_t st_tail[6] = { 0x03, 0, 0xe5, 0xd2, 0, 0 };
++    static const uint8_t snap[6] = { 0xaa, 0xaa, 0x03, 0, 0, 0 };
++    static uint16_t seq;
++    uint8_t f[24 + 8 + 1600 + 45];
++    size_t n;
+ 
+-    if (!s->fw_running || !s->associated || len > 1600) {
++    if (!s->fw_running || !s->associated || len > 1600 || len < 14) {
+         return len;
+     }
+-    bcm_queue_frame(s, CHAN_DATA, bdc, sizeof(bdc), buf, len);
++    memset(f, 0, 24);
++    f[0] = 0x08;                        /* a data frame */
++    f[1] = 0x02;                        /* from the access point */
++    memcpy(f + 4, buf, 6);              /* to: the Ethernet destination */
++    memcpy(f + 10, ap_bssid, 6);
++    memcpy(f + 16, buf + 6, 6);         /* from: the Ethernet source */
++    stw_le_p(f + 22, (uint16_t)(seq++ << 4));
++    memcpy(f + 24, snap, 6);
++    memcpy(f + 30, buf + 12, len - 12); /* the ether type, then the body */
++    n = 30 + len - 12;
++    memcpy(f + n, st_head, 15);
++    memcpy(f + n + 15, f, 24);
++    memcpy(f + n + 39, st_tail, 6);
++    bcm_queue_frame(s, CHAN_DATA, bdc, sizeof(bdc), f, n + 45);
+     return len;
+ }
+ 
+@@ -997,7 +1238,7 @@
  static void bcm_fw_stop(Bcm4329State *s)
  {
      s->fw_running = false;
@@ -407,7 +452,7 @@ WiFi stopped on it), "rxchain" unsupported, "join_pref" refused.
      s->pending_join = 0;
      s->intstatus = 0;
      s->tohostmbdata = 0;
-@@ -1019,8 +1235,8 @@
+@@ -1019,8 +1260,8 @@
      if (a < RAM_SIZE) {
          return ldl_le_p(s->ram + a);
      }
@@ -418,7 +463,7 @@ WiFi stopped on it), "rxchain" unsupported, "join_pref" refused.
          uint32_t off = a & (SI_CORE_SIZE - 1);
  
          switch (off) {
-@@ -1033,7 +1249,7 @@
+@@ -1033,7 +1274,7 @@
          case SB_TMSTATEHIGH:
              return 0;                   /* never busy */
          case SB_ADMATCH0:
@@ -427,7 +472,7 @@ WiFi stopped on it), "rxchain" unsupported, "join_pref" refused.
          }
          if (c == CORE_CC) {
              switch (off) {
-@@ -1070,8 +1286,8 @@
+@@ -1070,8 +1311,8 @@
          stl_le_p(s->ram + a, v);
          return;
      }

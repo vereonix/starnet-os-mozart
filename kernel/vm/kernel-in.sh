@@ -16,7 +16,7 @@ wget -q -O /tmp/src.tar "http://$H/tar/src" && tar xf /tmp/src.tar -C $S || die 
 # Starnet's patches to the kernel's own files (3 Dec): each kept as applied inside the tree, so a changed patch
 # takes the old one off first and an unchanged one is left alone
 mkdir -p $S/.starnet-applied
-for p in brcmfmac-2010-firmware pinctrl-qsd8250-bank6 pinctrl-qsd8250-level msm-proc_comm-timeout pinctrl-qsd8250-direct reset-qcom-pcom-noradio ci-hdrc-msm-vbus-always brcmfmac-per-chan-info g-serial-composite i2c-qsd8250-pin-mux; do
+for p in brcmfmac-2010-firmware pinctrl-qsd8250-bank6 pinctrl-qsd8250-level msm-proc_comm-timeout pinctrl-qsd8250-direct reset-qcom-pcom-noradio ci-hdrc-msm-vbus-always brcmfmac-per-chan-info g-serial-composite i2c-qsd8250-pin-mux brcmfmac-native-80211; do
   getk patches/$p.patch /tmp/$p.patch
   cmp -s /tmp/$p.patch $S/.starnet-applied/$p.patch && continue
   if [ -f $S/.starnet-applied/$p.patch ]; then patch -p1 -R -s -f -d $S < $S/.starnet-applied/$p.patch >/src/patch.log 2>&1 || die "patch $p would not come off: $(tail -3 /src/patch.log)"; fi
@@ -32,7 +32,9 @@ grep -q 'starnet-hd2m' arch/arm/boot/dts/qcom/Makefile || printf 'dtb-$(CONFIG_A
 get init /src/starnet-init
 chmod 755 /src/starnet-init
 # the WiFi chip's firmware and radio settings (NVRAM), the Mozart's own from its ROM (3 Dec), under the names
-# brcmfmac asks for; laid in kbuild\rom on the PC, which stays off the share
+# brcmfmac asks for; laid in kbuild\rom on the PC, which stays off the share. Since 8 Dec the firmware is the one
+# Windows Phone really loads, 4.218.234.15, cut out of bcmsddhd.dll (rtecdc1.bin, used until then, is a factory
+# test build that never joined a network; kept as brcmfmac4329-sdio-mfgtest-4.218.234.4.bin)
 mkdir -p /src/fw
 for f in brcmfmac4329-sdio.bin brcmfmac4329-sdio.txt; do wget -q -O /src/fw/$f "http://$H/rom/$f" || die "no $f in kbuild\\rom"; done
 cat > /src/initramfs.list <<'EOF'
@@ -74,7 +76,18 @@ else
   rm -f /src/fw/cable.key
   say "no cable over WiFi built in (no key)"
 fi
-say "Starnet OS for /init: $(wc -c < /src/starnet-init) bytes; WiFi firmware $(wc -c < /src/fw/brcmfmac4329-sdio.bin) and NVRAM $(wc -c < /src/fw/brcmfmac4329-sdio.txt)"
+# this kernel's version (8 Dec, kbuild.mjs /release): its number and when it was made, which Starnet OS shows on the
+# lock screen as SOS <n>. With no number (an older kbuild.mjs, or its versions.json unreadable) the build goes on without one
+rm -f /src/fw/release
+if wget -q -O /src/fw/release "http://$H/release" 2>/dev/null && head -1 /src/fw/release | grep -qE '^[0-9]+$'; then
+  grep -q '^dir /etc/starnet ' /src/initramfs.list || printf 'dir /etc 0755 0 0\ndir /etc/starnet 0755 0 0\n' >> /src/initramfs.list
+  printf 'file /etc/starnet/release /src/fw/release 0644 0 0\n' >> /src/initramfs.list
+  say "THIS IS SOS $(head -1 /src/fw/release).0, made $(sed -n 2p /src/fw/release)"
+else
+  rm -f /src/fw/release
+  say "no version number (kbuild.mjs gave none)"
+fi
+say "Starnet OS for /init:$(wc -c < /src/starnet-init) bytes; WiFi firmware $(wc -c < /src/fw/brcmfmac4329-sdio.bin) and NVRAM $(wc -c < /src/fw/brcmfmac4329-sdio.txt)"
 
 say "configuring: qsd8250_defconfig, then starnet.config"
 mkdir -p $O

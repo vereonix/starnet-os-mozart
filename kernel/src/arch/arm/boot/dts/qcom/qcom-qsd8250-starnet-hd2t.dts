@@ -1,0 +1,37 @@
+// SPDX-License-Identifier: BSD-3-Clause
+/*
+ * The Mozart's touch screen on qemu-hd2 (8 Dec 2026): the hd2m test tree with the touch chip as the Mozart's tree has
+ * it, for the emulator started with -M htcleo,mozart=on,cypress=on (touch/qemu-hd2-cypress.patch, on a copy of the
+ * emulator). The test: kbuild.mjs touch, which builds this tree itself.
+ *
+ * GPIO 40 is the touch chip's interrupt on the Mozart, and a column of the HD2's key matrix here: so the column goes
+ * (and its one key, END CALL, which Starnet OS calls the camera's half press), and the emulator stops driving the pin
+ * from its keys while the stand-in chip is on it.
+ */
+#include "qcom-qsd8250-starnet-hd2m.dts"
+
+/ {
+	model = "HTC HD2 in qemu-hd2 with the Mozart's touch chip (Starnet test)";
+
+	matrix_keys {
+		col-gpios = <&gpio 41 GPIO_ACTIVE_HIGH>, <&gpio 42 GPIO_ACTIVE_HIGH>;
+		keymap {
+			/delete-node/ end-call;
+		};
+	};
+};
+
+/* as the Mozart's tree */
+&i2c0 {
+	touchscreen@67 {
+		compatible = "starnet,cy8ctma300";
+		reg = <0x67>;
+		interrupts-extended = <&gpio 40 IRQ_TYPE_LEVEL_LOW>;
+		irq-gpios = <&gpio 40 GPIO_ACTIVE_LOW>;
+		reset-gpios = <&gpio 34 GPIO_ACTIVE_LOW>;
+		power-gpios = <&gpio 154 GPIO_ACTIVE_HIGH>;
+		/* no pin setup state: the pin driver sets each up as a plain pin when the driver takes it (its
+		 * direction calls, with the owner bit when the radio side says no), and a state here claimed the same
+		 * pins first, so the driver's own claim was refused (-EINVAL, the first touch run, 8 Dec) */
+	};
+};

@@ -176,8 +176,18 @@ if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(new URL(im
     if (got.subarray(image.length).some(x => x !== 0xff)) fails.push('NK not erased after the image');
     for (const k of b.blocks) if (k < nk2.start && !o2.blocks.get(k).equals(o.blocks.get(k))) fails.push(`block ${k}`);
     if (o2.parts.map(p => p.name + p.start + p.size).join() !== o.parts.map(p => p.name + p.start + p.size).join()) fails.push('partition table');
-    const { createHash } = await import('node:crypto');
-    console.log(`${path.basename(outFile)}: ${w.nbh.length} bytes, sha256 ${createHash('sha256').update(w.nbh).digest('hex')}`);
+    const { createHash } = await import('node:crypto'), nbhSha = createHash('sha256').update(w.nbh).digest('hex');
+    console.log(`${path.basename(outFile)}: ${w.nbh.length} bytes, sha256 ${nbhSha}`);
+    // which version it holds (8 Dec, the lock screen's SOS <n>): kbuild.mjs kept each kernel's number with the sha256 of its
+    // Mozart image; the NBH is added to that number, so sdcard.mjs can name it. Nothing is numbered here
+    try {
+      const vf = new URL('./versions.json', import.meta.url), v = fs.existsSync(vf) ? JSON.parse(fs.readFileSync(vf, 'utf8')) : null, imgSha = createHash('sha256').update(image).digest('hex');
+      const e = v?.versions?.find(x => x.mozart === imgSha);
+      if (e && !fails.length) { const d = new Date(), p2 = x => String(x).padStart(2, '0');
+        (e.nbh ||= []).push({ file: path.basename(outFile), sha256: nbhSha, made: d.getFullYear() + '-' + p2(d.getMonth() + 1) + '-' + p2(d.getDate()) + ' ' + p2(d.getHours()) + ':' + p2(d.getMinutes()) });
+        fs.writeFileSync(vf, JSON.stringify(v, null, 1) + '\n'); }
+      console.log(e ? `  THIS FILE IS SOS ${e.n}.0 (its kernel made ${e.made}): the lock screen will say so` : '  its version: none known (a kernel built before 8 Dec 19:15, or not by kbuild.mjs)');
+    } catch (err) { console.log('  its version could not be looked up: ' + err.message); }
     console.log(`  device ${h2.device}, version ${h2.version}, CID ${h2.cid}; one section, the OS, ${b.blocks.length} of ${o.total} blocks`);
     console.log(`  NK: the image (${image.length} bytes) in ${b.nkBlocks} of its ${b.nk.size} blocks (${b.nk.min} sure to be good), from block ${b.nk.start}; ${KEEP.join(', ')} as the ROM has them; IMGFS and User left erased`);
     console.log(fails.length ? `  READ BACK FAILED: ${fails.join(', ')}` : '  read back: every block as meant');

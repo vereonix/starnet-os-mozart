@@ -140,6 +140,7 @@ static void cmdHello(void) {
   { int e = open("/proc/self/exe", O_RDONLY | O_CLOEXEC); uint32_t h = 2166136261u; long long n = 0; static unsigned char x[4096]; ssize_t r;   // which build: its size and sum,
     if (e >= 0) { while ((r = read(e, x, sizeof x)) > 0) { h = fnv(h, x, r); n += r; } close(e); }                                             // as phone.mjs sums the file on the build PC
     rowf("build %lld bytes, sum %08x", n, h); }
+  { static char v[200]; os_version(v, sizeof v); rowf("version %s", v); }      // as the lock screen says it (8 Dec, os.c versionLook)
   rowf("os-up %lld s", (nowMs() - bornMs) / 1000);
   rowf("kernel-up %s s", up); rowf("kernel %s %s", u.release, u.version); rowf("machine %s", u.machine); rowf("line %s", line_);
   ok("hello");

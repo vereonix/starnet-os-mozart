@@ -49,6 +49,62 @@ static void logf_(const char *f, ...) {
 }
 static long long ms(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec * 1000LL + t.tv_nsec / 1000000; }
 
+// ---- which Starnet OS this is ----------------------------------------------------------------
+// Vereonix, 8 Dec: "start versioning the kernal/OS on the device so on the lock screen I can see what version we're on. Have it
+// live update also while temp stuff is loaded on to the device for testing, use another colour for temp maybe, and show a
+// date/time added for temp versioning". A version is a kernel built for the phone, with this program inside it as /init:
+// kbuild.mjs gives each kernel build the next number and kernel-in.sh lays it in the image as /etc/starnet/release (the
+// number, then when it was made, the build PC's time). The sandbox's images say SANDBOX there. Run from anywhere but /init, this
+// is a TEST, put on over the cable by phone.mjs update, which writes when beside it (<program>.added); the next start
+// runs the image's own /init again. SOS_BUILT is when build.mjs built this program, YYYYMMDDHHMM (the compiler refuses
+// __DATE__). All read once at the start, before the cable can ask; a new test build is a new process, so it shows at once.
+// The numbers (Vereonix, 8 Dec, seeing the first test on the phone: "we need a versioning name/number system, i can see change on
+// the phone, but i've no idea what version this is"): a flashed image is SOS <n>.0; each test update puts over it is the
+// next SOS <n>.1, <n>.2 ..., numbered by phone.mjs update (kept in kernel/versions.json) and written on the .added
+// file's second line; over an image from before the numbers, 0.1, 0.2. The sandbox's are SOS SANDBOX, and its tests unnumbered.
+#ifndef SOS_BUILT
+#define SOS_BUILT 0
+#endif
+#define STR_(x) #x
+#define STR(x) STR_(x)
+static const px TEMP = RGB(214, 140, 255);                       // a test build's colour: nothing else is drawn in it
+static char verName[24], verMade[24], verBuilt[24], verAdded[24], verNum[16], verExe[96], verLine[2][48]; static int verTest;
+// "2026-12-08 18:42" or "202612081842" as "8 DEC 18:42"; "" when it is neither
+static void dayTime(const char *s, char *o, int n) {
+  static const char *MON[12] = { "JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC" }; int y, mo, d, h, mi;
+  *o = 0; if (sscanf(s, "%4d-%2d-%2d %2d:%2d", &y, &mo, &d, &h, &mi) != 5 && sscanf(s, "%4d%2d%2d%2d%2d", &y, &mo, &d, &h, &mi) != 5) return;
+  if (y > 2000 && mo >= 1 && mo <= 12 && d >= 1 && d <= 31) snprintf(o, n, "%d %s %02d:%02d", d, MON[mo - 1], h, mi);
+}
+static int readSmall(const char *p, char *o, int max) { int f = open(p, O_RDONLY | O_CLOEXEC), n = 0; if (f >= 0) { n = read(f, o, max - 1); close(f); } if (n < 0) n = 0; o[n] = 0; return n; }
+static void versionLook(void) {
+  char b[96], on[40]; readSmall("/etc/starnet/release", b, sizeof b);
+  char *nl = strchr(b, '\n'); if (nl) { *nl = 0; dayTime(nl + 1, verMade, sizeof verMade); }
+  snprintf(verName, sizeof verName, "%.20s", b); for (char *q = verName; *q; q++) if (*q >= 'a' && *q <= 'z') *q -= 32; else if (*q < 32 || *q > 126) *q = 0;
+  dayTime(STR(SOS_BUILT), verBuilt, sizeof verBuilt);
+  ssize_t e = readlink("/proc/self/exe", verExe, sizeof verExe - 8); verExe[e > 0 ? e : 0] = 0;
+  verTest = e > 0 && strcmp(verExe, "/init");
+  int numbered = verName[0] >= '0' && verName[0] <= '9';
+  if (numbered) snprintf(on, sizeof on, "SOS %s.0", verName); else if (verName[0]) snprintf(on, sizeof on, "SOS %s", verName); else snprintf(on, sizeof on, "SOS");
+  if (verTest) {
+    char p[112]; snprintf(p, sizeof p, "%s.added", verExe); readSmall(p, b, sizeof b);
+    char nb[16] = ""; if (sscanf(b, "%*s %*s %15s", nb) == 1) { int k = 0; while (k < (int)sizeof verNum - 1 && ((nb[k] >= '0' && nb[k] <= '9') || nb[k] == '.')) { verNum[k] = nb[k]; k++; } verNum[k] = 0; }   // "YYYY-MM-DD HH:MM <n>.<t>", one line
+    dayTime(b, verAdded, sizeof verAdded);
+    if (verNum[0]) snprintf(verLine[0], sizeof verLine[0], "SOS %s TEST", verNum);
+    else if (verName[0] && !numbered) snprintf(verLine[0], sizeof verLine[0], "%s TEST", on);
+    else snprintf(verLine[0], sizeof verLine[0], "SOS TEST BUILD");
+    if (verAdded[0] && verBuilt[0]) snprintf(verLine[1], sizeof verLine[1], "ADDED %s, BUILT %s", verAdded, verBuilt);
+    else if (verAdded[0] || verBuilt[0]) snprintf(verLine[1], sizeof verLine[1], "%s %s", verAdded[0] ? "ADDED" : "BUILT", verAdded[0] ? verAdded : verBuilt);
+  } else if (verMade[0]) snprintf(verLine[0], sizeof verLine[0], "%s, %s", on, verMade);
+  else if (verBuilt[0]) snprintf(verLine[0], sizeof verLine[0], "%s, BUILT %s", on, verBuilt);
+  else snprintf(verLine[0], sizeof verLine[0], "%s", on);
+  logf_("VERSION %s%s%s, the program %s built %s\n", verLine[0], verLine[1][0] ? "; " : "", verLine[1], verExe[0] ? verExe : "?", verBuilt[0] ? verBuilt : "?");
+}
+// For the cable's hello (cable.h): the lock screen's line or two, and what they rest on.
+int os_version(char *o, int max) {
+  return snprintf(o, max, "%s%s%s (%s; release %s, made %s; this program %s, built %s%s%s)", verLine[0], verLine[1][0] ? "; " : "", verLine[1], verTest ? "a test" : "as flashed",      // phone.mjs update reads "release <name>,"
+    verName[0] ? verName : "none", verMade[0] ? verMade : "?", verExe[0] ? verExe : "?", verBuilt[0] ? verBuilt : "?", verTest ? ", added " : "", verTest ? verAdded[0] ? verAdded : "?" : "");
+}
+
 // ---- drawing ---------------------------------------------------------------------------
 static void box(int x, int y, int w, int h, px c) {
   if (x < 0) { w += x; x = 0; }
@@ -406,6 +462,9 @@ static void drawLock(void) {
   else if (plugged) mid(0, W, 60, full ? "BATTERY FULL" : stopped ? "NOT CHARGING" : "CHARGING", 3, DIM);      // the charger's word, with no figure from the battery
   if (radioSilent) { frame(10, 98, 460, 88, BAD, BAD); mid(0, W, 108, "THE RADIO SIDE IS SILENT", 3, 0); mid(0, W, 142, "IT GAVE THE KERNEL NO CLOCKS:", 2, 0); mid(0, W, 162, "NO WIFI, NO CHARGING", 2, 0); }
   if (report) for (int i = 0; i < 3; i++) mid(0, W, 716 + i * 24, rep[i], 2, DIM);      // the first start's strip, to photograph
+  // which Starnet OS (8 Dec, versionLook): above the battery line, the one place free whatever else the lock screen shows
+  if (verTest) { mid(0, W, 4, verLine[0], tw(verLine[0], 3) > W - 8 ? 2 : 3, TEMP); mid(0, W, 33, verLine[1], 2, TEMP); }
+  else mid(0, W, 16, verLine[0], tw(verLine[0], 3) > W - 8 ? 2 : 3, DIM);
   frame(60, 600, 360, 100, PANEL, ACC); mid(60, 360, 636, "TOUCH TO OPEN", 4, INK);
 }
 static void drawList(const char *title, const char *key, int isNode) {
@@ -979,6 +1038,7 @@ int os_status(char *o, int max) {
   S_("page %s%s%s, home page %s%s\n", pg >= 0 && pg <= PICK ? PG[pg] : "?", pg == VIEW ? " " : "", pg == VIEW ? vid : "", h >= 0 && h < HP_N ? HPN[h] : "?", shade ? ", the bar pulled down" : "");
   S_("screen %s, drawn %s, auto-rotate %d, upright %s\n", screenOn ? "on" : "off", turned ? "upside down" : "as it came", tn.autoTurn, tn.upsideDown ? "upside down" : "as it came");
   S_("ready %lld ms after the kernel started us, up %lld s since\n", bootMs, bootMs ? (t - bootMs) / 1000 : 0);
+  { char vs[200]; os_version(vs, sizeof vs); S_("version %s\n", vs); }
   if (batt >= 0) S_("battery %d%%", batt); else S_("battery no figure");
   S_(", %s%s\n", full ? "FULL" : stopped ? "HELD (a cable in, not charging)" : plugged ? "CHARGING" : power ? "on battery" : "no power supply driver", radioSilent ? ", the radio side SILENT" : "");
   if (radioNo >= 0) S_("radio side said %d yes, %d no%s", radioYes, radioNo, radioNo ? "" : "\n"); if (radioNo > 0) S_(", the first no to 0x%x\n", radioFirstNo);
@@ -1015,10 +1075,14 @@ static void storeArgs(void) {
   { char r[8] = ""; arg(cmd, "starnet.report=", r, sizeof r); report = r[0] == '1'; if (report) logf_("REPORT on\n"); }      // the first start's strip on the lock screen (4 Dec)
   arg(cmd, "starnet.store=", st, sizeof st); if (!st[0]) return;
   char *c = strchr(st, ':'); long long at = 0; if (c) { *c = 0; at = atoll(c + 1); } snprintf(store_path, sizeof store_path, "%s", st);
+  // 8 Dec: a card not there in time meant "at 0", so every setting kept went over the card's first sectors, its
+  // partition table and the start of the FAT that holds the NBH (seen on the phone: "STORE /dev/mmcblk0 not there",
+  // then "at 0"). Now 5 s, not 2, and with no card nothing is kept this start: store_path empty, so every open fails
   if (at < 0) { unsigned long long size = 0; int d = -1;     // counted back from the end: the card needs a moment to appear
-    for (int i = 0; i < 40 && (d = open(store_path, O_RDONLY | O_CLOEXEC)) < 0; i++) usleep(50000);
+    for (int i = 0; i < 100 && (d = open(store_path, O_RDONLY | O_CLOEXEC)) < 0; i++) usleep(50000);
     if (d >= 0) { if (ioctl(d, BLKGETSIZE64, &size)) size = 0; close(d); }
-    at = (long long)size + at; if (!size || at < 0) { logf_("STORE %s not there\n", store_path); at = 0; } }
+    at = (long long)size + at;
+    if (!size || at < 0) { logf_("STORE %s not there: nothing is kept this start\n", store_path); store_path[0] = 0; store_at = 0; return; } }
   store_at = at; logf_("STORE %s at %lld\n", store_path, store_at);
 }
 // starnet.cable=<tty>: the build PC's way in (5 Dec, cable.c). Started before the screen is looked for: with no screen it is the only way in.
@@ -1054,7 +1118,7 @@ static void wifiChanged(void) { (void)!write(wake[1], "w", 1); struct wifi_view 
 int main(void) {
   mount("proc", "/proc", "proc", 0, 0); mount("sys", "/sys", "sysfs", 0, 0); mount("dev", "/dev", "devtmpfs", 0, 0);
   int con = open("/dev/console", O_RDWR); if (con >= 0) { dup2(con, 0); dup2(con, 1); dup2(con, 2); if (con > 2) close(con); }
-  logf_("STARNET OS starting\n"); mods();
+  logf_("STARNET OS starting\n"); versionLook(); mods();
   if (pipe2(wake, O_CLOEXEC | O_NONBLOCK)) logf_("no pipe\n");
   cableArg();
   int tty = open("/dev/tty0", O_RDWR | O_CLOEXEC); if (tty >= 0) ioctl(tty, 0x4B3A, 1);    // KDSETMODE graphics: no console text over the screen

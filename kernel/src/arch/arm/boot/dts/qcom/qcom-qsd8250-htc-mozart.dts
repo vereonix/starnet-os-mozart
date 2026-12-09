@@ -165,6 +165,21 @@
 		reg = <0x6a>;
 		starnet,input-current-limit-microamp = <500000>;
 	};
+
+	/* the touch screen and its three touch keys (8 Dec, Vereonix: "get the touch sceen working. I currently can't get
+	 * passed the lock screen"): a Cypress TrueTouch, CY8CTMA300, firmware 0x69 (the bootloader screen's TOUCH
+	 * C1(v69)), at I2C 0xCE, which is 0x67, as the ROM's 8K_touchpdd_res.dll talks to it; its pins from that
+	 * driver (0xedcfd2a8 on): interrupt GPIO 40, an input, low while it has news (a level); power GPIO 154, high
+	 * for on; reset GPIO 34, low holds it. drivers/starnet/cy8c-touch.c. No pin setup state: the pin driver sets
+	 * each pin up when the driver takes it, and a state would claim them first (the driver's claim refused) */
+	touchscreen@67 {
+		compatible = "starnet,cy8ctma300";
+		reg = <0x67>;
+		interrupts-extended = <&gpio 40 IRQ_TYPE_LEVEL_LOW>;
+		irq-gpios = <&gpio 40 GPIO_ACTIVE_LOW>;
+		reset-gpios = <&gpio 34 GPIO_ACTIVE_LOW>;
+		power-gpios = <&gpio 154 GPIO_ACTIVE_HIGH>;
+	};
 };
 
 &gpio {

@@ -1,0 +1,176 @@
+Starnet (8 Dec 2026): brcmfmac taught the BCM4329 firmware the HTC Mozart's Windows Phone really uses, 4.218.234.15
+(2 Sep 2010, "sdio-g-cdc-full11n-roml-reclaim-ndis-vista-..."), cut out of the ROM's bcmsddhd.dll: rtecdc1.bin in the
+ROM, which brcmfmac had loaded until then, is a factory test build (4.218.234.4 MFGTEST) and never joined a network.
+This one is built for Windows' Native 802.11 stack, and two things differ from any firmware brcmfmac knows:
+- it hands up each data frame as 802.11 (a 24 byte header from the access point, the LLC SNAP header, the body) with
+  45 bytes of its own receive status after it; events stay Ethernet, on their own channel. core.c makes such a frame
+  Ethernet before Linux sees it, and only a frame that cannot be Ethernet.
+- on the way out it reads the BDC header's two low bits as the frame's exemption from encryption (Windows'
+  DOT11_EXEMPT_*). Sent as 0, the WPA2 handshake's message 2 never left the chip. bcdc.c sets them as the Windows
+  driver does: a handshake frame 1 (always) until a pairwise key is in, 2 (while no key) after; all else 0.
+Both found on the phone on 8 Dec (frames read over the cable, the Windows driver's code read from the ROM), and each
+exemption tried there by setting the bits in the running kernel: the handshake done, the router answering DHCP.
+Made against the tree after brcmfmac-2010-firmware and brcmfmac-per-chan-info. Applied by kernel/vm/kernel-in.sh.
+
+--- a/drivers/net/wireless/broadcom/brcm80211/brcmfmac/bcdc.c	2026-12-08 15:46:07.893124500 +0000
++++ b/drivers/net/wireless/broadcom/brcm80211/brcmfmac/bcdc.c	2026-12-08 16:15:57.637489700 +0000
+@@ -259,6 +259,9 @@
+ 			 struct sk_buff *pktbuf)
+ {
+ 	struct brcmf_proto_bcdc_header *h;
++	/* Starnet: a WPA handshake frame, known before the header goes on (the exempt bits below) */
++	bool eapol = pktbuf->len >= ETH_HLEN &&
++		     ((struct ethhdr *)pktbuf->data)->h_proto == htons(ETH_P_PAE);
+ 
+ 	brcmf_dbg(BCDC, "Enter\n");
+ 
+@@ -269,8 +272,20 @@
+ 
+ 	h->flags = (BCDC_PROTO_VER << BCDC_FLAG_VER_SHIFT);
+ 	/* Starnet: answer 2010 firmware in its own version, which has no data offset */
+-	if (((struct brcmf_bcdc *)drvr->proto->pd)->v1 && !offset)
++	if (((struct brcmf_bcdc *)drvr->proto->pd)->v1 && !offset) {
++		struct brcmf_if *ifp = brcmf_get_ifp(drvr, ifidx);
++
+ 		h->flags = (1 << BCDC_FLAG_VER_SHIFT);
++		/* Starnet (8 Dec 2026): the Mozart's firmware built for Windows' Native 802.11 (data handed up as 802.11,
++		 * core.c) reads the header's two low bits on the way out as the frame's exemption from encryption,
++		 * Windows' DOT11_EXEMPT_*: 0 never, 1 always, 2 while no pairwise key is in. Sent as 0, the WPA2
++		 * handshake's message 2 never left the chip, its key not yet there (seen on the phone). The Windows
++		 * driver (bcmsddhd.dll) sends a handshake frame as 1 until it has set a pairwise key, 2 after, and
++		 * all else as 0: the same here, each of the three tried on the phone that day by setting the bits in
++		 * the running kernel (handshake done, the router's DHCP answering data sent as 0) */
++		if (eapol && ifp && ifp->starnet_native)
++			h->flags |= ifp->starnet_keyed ? 0x02 : 0x01;
++	}
+ 	if (pktbuf->ip_summed == CHECKSUM_PARTIAL)
+ 		h->flags |= BCDC_FLAG_SUM_NEEDED;
+ 
+--- a/drivers/net/wireless/broadcom/brcm80211/brcmfmac/cfg80211.c	2026-12-08 15:46:08.340121600 +0000
++++ b/drivers/net/wireless/broadcom/brcm80211/brcmfmac/cfg80211.c	2026-12-08 16:16:19.440345600 +0000
+@@ -1751,6 +1751,8 @@
+ 
+ 	brcmf_dbg(TRACE, "Enter\n");
+ 
++	if (vif->ifp)
++		vif->ifp->starnet_keyed = false;	/* Starnet: no pairwise key once the link is down */
+ 	if (test_and_clear_bit(BRCMF_VIF_STATUS_CONNECTED, &vif->sme_state)) {
+ 		if (bus_up) {
+ 			brcmf_dbg(INFO, "Call WLC_DISASSOC to stop excess roaming\n");
+@@ -2396,6 +2398,7 @@
+ 	brcmf_dbg(TRACE, "Enter\n");
+ 	if (!check_vif_up(ifp->vif))
+ 		return -EIO;
++	ifp->starnet_keyed = false;	/* Starnet: a new join starts with no pairwise key */
+ 
+ 	if (!sme->ssid) {
+ 		bphy_err(drvr, "Invalid ssid\n");
+@@ -2897,6 +2900,9 @@
+ 	}
+ 
+ 	err = send_key_to_dongle(ifp, key);
++	/* Starnet: a pairwise key is in, so handshake frames now go under it (bcdc.c, the exempt bits) */
++	if (!err && ext_key && !is_multicast_ether_addr(mac_addr))
++		ifp->starnet_keyed = true;
+ 	if (ext_key || err)
+ 		goto done;
+ 
+--- a/drivers/net/wireless/broadcom/brcm80211/brcmfmac/core.c	2026-12-08 15:46:07.288174400 +0000
++++ b/drivers/net/wireless/broadcom/brcm80211/brcmfmac/core.c	2026-12-08 16:15:43.468615700 +0000
+@@ -480,8 +480,57 @@
+ 	brcmf_netif_rx(ifp, skb);
+ }
+ 
++/* Starnet (8 Dec 2026): the BCM4329 firmware in the HTC Mozart's Windows Phone ROM (4.218.234.15, a build for
++ * Windows' Native 802.11 stack) hands up each data frame as 802.11, not Ethernet: a 24 byte header (26 with QoS),
++ * the LLC SNAP header, the body, then 45 bytes of its own receive status, which the Windows driver trims too
++ * (bcmsddhd.dll). Events still come as Ethernet, on their own channel. Such a frame is made Ethernet here, so the
++ * rest of Linux sees what it sees from any other firmware. Taken only on a frame that cannot be Ethernet: a data
++ * frame from the access point (from DS, not to DS) to this interface or a group, with the SNAP header where it must
++ * be. Seen on the phone that day: ARP, DHCP and the WPA2 handshake all came so, with Linux dropping every one.
++ */
++#define STARNET_RX_STATUS_LEN	45
++
++static void brcmf_starnet_native_rx(struct brcmf_if *ifp, struct sk_buff *skb)
++{
++	const u8 *b = skb->data;
++	unsigned int h, m;
++	u8 da[ETH_ALEN], sa[ETH_ALEN], type[2];
++
++	if (skb->len < 24 || (b[0] & 0x7f) != 0x08 || (b[1] & 0x03) != 0x02)
++		return;
++	if (!(b[4] & 0x01) && !ether_addr_equal_unaligned(b + 4, ifp->ndev->dev_addr))
++		return;
++	h = 24;
++	if (b[0] & 0x80) {	/* QoS data: two bytes more, and four for HT control when the order bit says */
++		h += 2;
++		if (b[1] & 0x80)
++			h += 4;
++	}
++	if (skb->len < h + 8 + STARNET_RX_STATUS_LEN || b[h] != 0xaa || b[h + 1] != 0xaa || b[h + 2] != 0x03 ||
++	    b[h + 3] || b[h + 4] || (b[h + 5] && b[h + 5] != 0xf8))
++		return;
++	if (!ifp->starnet_native)
++		pr_info("the firmware hands up data as 802.11 frames: each made Ethernet (Starnet)\n");
++	ifp->starnet_native = true;
++	memcpy(da, b + 4, ETH_ALEN);
++	memcpy(sa, b + 16, ETH_ALEN);
++	memcpy(type, b + h + 6, 2);
++	skb_trim(skb, skb->len - STARNET_RX_STATUS_LEN);
++	skb_pull(skb, h + 8 - ETH_HLEN);
++	memcpy(skb->data, da, ETH_ALEN);
++	memcpy(skb->data + ETH_ALEN, sa, ETH_ALEN);
++	memcpy(skb->data + 2 * ETH_ALEN, type, 2);
++	/* the IP header on four bytes, as an Ethernet frame from this driver has it */
++	m = ((unsigned long)skb->data + ETH_HLEN) & 3;
++	if (m && skb_headroom(skb) >= m) {
++		skb_push(skb, m);
++		memmove(skb->data, skb->data + m, skb->len - m);
++		skb_trim(skb, skb->len - m);
++	}
++}
++
+ static int brcmf_rx_hdrpull(struct brcmf_pub *drvr, struct sk_buff *skb,
+-			    struct brcmf_if **ifp)
++			    struct brcmf_if **ifp, bool data)
+ {
+ 	int ret;
+ 
+@@ -495,6 +544,8 @@
+ 		return -ENODATA;
+ 	}
+ 
++	if (data)
++		brcmf_starnet_native_rx(*ifp, skb);
+ 	skb->protocol = eth_type_trans(skb, (*ifp)->ndev);
+ 	return 0;
+ }
+@@ -508,7 +559,7 @@
+ 
+ 	brcmf_dbg(DATA, "Enter: %s: rxp=%p\n", dev_name(dev), skb);
+ 
+-	if (brcmf_rx_hdrpull(drvr, skb, &ifp))
++	if (brcmf_rx_hdrpull(drvr, skb, &ifp, true))
+ 		return;
+ 
+ 	if (brcmf_proto_is_reorder_skb(skb)) {
+@@ -533,7 +584,7 @@
+ 
+ 	brcmf_dbg(EVENT, "Enter: %s: rxp=%p\n", dev_name(dev), skb);
+ 
+-	if (brcmf_rx_hdrpull(drvr, skb, &ifp))
++	if (brcmf_rx_hdrpull(drvr, skb, &ifp, false))
+ 		return;
+ 
+ 	brcmf_fweh_process_skb(ifp->drvr, skb, 0, GFP_KERNEL);
+--- a/drivers/net/wireless/broadcom/brcm80211/brcmfmac/core.h	2026-12-08 15:46:07.302689900 +0000
++++ b/drivers/net/wireless/broadcom/brcm80211/brcmfmac/core.h	2026-12-08 16:15:24.738559100 +0000
+@@ -202,6 +202,8 @@
+ 	struct in6_addr ipv6_addr_tbl[NDOL_MAX_ENTRIES];
+ 	u8 ipv6addr_idx;
+ 	bool fwil_fwerr;
++	bool starnet_native;	/* Starnet: the firmware hands up data as 802.11 (core.c, brcmf_starnet_native_rx) */
++	bool starnet_keyed;	/* Starnet: a pairwise key put in since the last join began (bcdc.c's exempt bits) */
+ };
+ 
+ int brcmf_netdev_wait_pend8021x(struct brcmf_if *ifp);

@@ -119,7 +119,7 @@ const server = http.createServer(async (req, res) => {
   if (!/^(localhost|127\.0\.0\.1):/.test(req.headers.host || '') || (req.method === 'POST' && !/^http:\/\/(localhost|127\.0\.0\.1):/.test(req.headers.origin || ''))) return json(403, { error: 'this page only' });
   if (req.method === 'GET' && url.pathname === '/') { res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }); return res.end(fs.readFileSync(path.join(here, 'phone.html'))); }
   if (url.pathname === '/screen.png') { const b = await screen(); if (!b) return json(503, { error: 'off' }); res.writeHead(200, { 'content-type': 'image/png', 'cache-control': 'no-store' }); return res.end(b); }
-  if (url.pathname === '/state') return json(200, { lamps, on: !!qmp, live: LIVE, wifi: WIFI, mem: MEM, cable: CABLE, netCable: WIFI ? null : NETCABLE, buzzes, standAsks, log: log.slice(-40), up: Date.now() - started });
+  if (url.pathname === '/state') return json(200, { lamps, on: !!qmp, live: LIVE, wifi: WIFI, mem: MEM, cable: CABLE, netCable: WIFI ? null : NETCABLE, buzzes, standAsks, log: log.slice(-Math.min(500, Math.max(1, Number(url.searchParams.get('lines')) || 40))), up: Date.now() - started });      // ?lines= up to 500 (8 Dec: a test update's start is 40 lines and more)
   if (url.pathname === '/lamps') return json(200, { now: lamps, log: lampLog });
   if (req.method !== 'POST') return json(404, {});
   let b = ''; for await (const c of req) b += c; let o; try { o = JSON.parse(b || '{}'); } catch { return json(400, {}); }

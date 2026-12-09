@@ -64,6 +64,12 @@ function known() {
   if (fs.existsSync(STOCK)) m.set(sha(STOCK), 'the stock Windows Phone ROM (RUU_signed.nbh)');
   return m;
 }
+// which version a file of ours is, by its sha256 (8 Dec): nbh.mjs pack adds each NBH to its kernel's number in
+// versions.json, the SOS <n> the lock screen shows. '' for a file made before, or one not known
+function sosOf(h) {
+  try { const v = JSON.parse(fs.readFileSync(new URL('./versions.json', import.meta.url), 'utf8')); const e = v.versions.find(x => (x.nbh || []).some(f => f.sha256 === h)); return e ? 'SOS ' + e.n + '.0' : ''; }
+  catch { return ''; }
+}
 
 function describe(d) {
   const gb = (Number(d.Size) / 1e9).toFixed(1);
@@ -74,7 +80,7 @@ function describe(d) {
   console.log(`  ${NAME}: ${st.size.toLocaleString()} bytes, written ${st.mtime.toLocaleString()}`);
   console.log(`  sha256 ${h}`);
   if (!what) loud('It is not a file this PC knows');
-  else if (/^starnet/i.test(what)) loud(`It is Starnet OS: ${what}. It holds the house keys (WiFi, and the cable key from 6 Dec night on)`);
+  else if (/^starnet/i.test(what)) loud(`It is Starnet OS${sosOf(h) ? ', ' + sosOf(h) : ''}: ${what}. It holds the house keys (WiFi, and the cable key from 6 Dec night on)`);
   else loud(`It is ${what}`);
   return h;
 }
@@ -130,8 +136,8 @@ async function main() {
   if (cmd === 'show') { describe(d); return; }
   if (cmd === 'put') {
     const src = args.find(a => /\.nbh$/i.test(a)) || NEWEST;
-    copy(src, d);
-    loud(`Starnet OS is on the card as ${NAME}`);
+    const v = sosOf(copy(src, d));
+    loud(v ? `Starnet OS ${v} is on the card as ${NAME}. After the flash its lock screen says ${v}` : `Starnet OS is on the card as ${NAME}`);
     loud('It holds the house keys: after the test, wipe or stock');
     console.log('  Nothing is flashed until the phone is started into its bootloader with the card in.');
     return;
