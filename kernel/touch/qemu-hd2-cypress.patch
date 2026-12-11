@@ -8,10 +8,12 @@ takes it to its program 300 ms later; then 32 byte frames, one finger. A finger:
 qom-set /machine cypress-touch "d <x> <y>" / "u" in the chip's own units (x 15..1009, y 6..900 over the screen and on
 to 1000 over the three touch keys). qom-set /machine cypress-irq dead leaves the interrupt pin dead, for the
 driver's way round one. Every write to the chip is logged (htcleo-cyttsp: ...).
+qom-set /machine cypress-hs wait makes it wait for the handshake after a frame with no finger, as the phone's chip
+did (9 Dec), drop also loses the next handshake written, free is as before.
 
 diff -ru a/src/qemu/hw/arm/htcleo/htcleo.c b/src/qemu/hw/arm/htcleo/htcleo.c
 --- a/src/qemu/hw/arm/htcleo/htcleo.c	2026-12-08 18:30:11.384092100 +0000
-+++ b/src/qemu/hw/arm/htcleo/htcleo.c	2026-12-08 20:55:57.328813900 +0000
++++ b/src/qemu/hw/arm/htcleo/htcleo.c	2026-12-09 15:18:15.650359200 +0000
 @@ -116,7 +116,14 @@
      int pcom;                   /* 0 answers, 1 notready, 2 noanswer, 3 refuses */
      uint32_t tlmm_page[2];      /* refuses: the pin each pin setup block was last paged to */
@@ -99,7 +101,7 @@ diff -ru a/src/qemu/hw/arm/htcleo/htcleo.c b/src/qemu/hw/arm/htcleo/htcleo.c
          }
          dev = DEVICE(i2c_slave_create_simple(bus, TYPE_HTCLEO_AKM, 0x1C));
          qdev_connect_gpio_out_named(dev, "irq", 0,
-@@ -1569,6 +1612,51 @@
+@@ -1569,6 +1612,66 @@
      HTCLEO_MACHINE(obj)->mozart = v;
  }
  
@@ -127,6 +129,21 @@ diff -ru a/src/qemu/hw/arm/htcleo/htcleo.c b/src/qemu/hw/arm/htcleo/htcleo.c
 +    }
 +}
 +
++/* 9 Dec: the handshake "free", "wait" (waited for after a frame with no
++ * finger, as the phone's chip did) or "drop" (and the next one lost) */
++static void htcleo_set_cypress_hs(Object *obj, const char *v, Error **errp)
++{
++    HtcleoMachineState *s = HTCLEO_MACHINE(obj);
++
++    if (!s->cyttsp) {
++        error_setg(errp, "no touch chip: start with mozart=on,cypress=on");
++    } else if (!strcmp(v, "free") || !strcmp(v, "wait") || !strcmp(v, "drop")) {
++        htcleo_cyttsp_hs(s->cyttsp, v[0] == 'f' ? 0 : v[0] == 'w' ? 1 : 2);
++    } else {
++        error_setg(errp, "cypress-hs must be free, wait or drop");
++    }
++}
++
 +/*
 + * Starnet (8 Dec 2026): a finger on the Mozart's touch chip, set from the
 + * test: "d <x> <y>" down or moved to x, y in its own units (x 15..1009 and y
@@ -151,7 +168,7 @@ diff -ru a/src/qemu/hw/arm/htcleo/htcleo.c b/src/qemu/hw/arm/htcleo/htcleo.c
  static void htcleo_set_modem_trace(Object *obj, bool v, Error **errp)
  {
      HTCLEO_MACHINE(obj)->modem_trace = v;
-@@ -1665,6 +1753,17 @@
+@@ -1665,6 +1768,19 @@
          "Starnet's stand-ins for the HTC 7 Mozart: WiFi power on GPIO 127 and "
          "its interrupt on GPIO 37, a TPS65200 charger at I2C 0x6A, the battery "
          "read over HTC's DEX link (A2M 4)");
@@ -166,13 +183,15 @@ diff -ru a/src/qemu/hw/arm/htcleo/htcleo.c b/src/qemu/hw/arm/htcleo/htcleo.c
 +                                  htcleo_set_cypress_touch);
 +    object_class_property_add_str(oc, "cypress-irq", NULL,
 +                                  htcleo_set_cypress_irq);
++    object_class_property_add_str(oc, "cypress-hs", NULL,
++                                  htcleo_set_cypress_hs);
      object_class_property_add_str(oc, "cable", htcleo_get_cable,
                                    htcleo_set_cable);
      object_class_property_set_description(oc, "cable",
 diff -ru a/src/qemu/hw/arm/htcleo/htcleo_i2cdev.c b/src/qemu/hw/arm/htcleo/htcleo_i2cdev.c
 --- a/src/qemu/hw/arm/htcleo/htcleo_i2cdev.c	2026-12-08 18:30:11.399623800 +0000
-+++ b/src/qemu/hw/arm/htcleo/htcleo_i2cdev.c	2026-12-08 20:47:39.883179500 +0000
-@@ -803,6 +803,272 @@
++++ b/src/qemu/hw/arm/htcleo/htcleo_i2cdev.c	2026-12-09 16:12:18.443078100 +0000
+@@ -803,6 +803,322 @@
  }
  
  /* ------------------------------------------------------------------ */
@@ -195,6 +214,13 @@ diff -ru a/src/qemu/hw/arm/htcleo/htcleo_i2cdev.c b/src/qemu/hw/arm/htcleo/htcle
 + * frame waits on each change of the finger and one on its lift.  Writes to the
 + * host mode are logged, the handshake bit's turns counted.  Its pin made dead
 + * leaves the pin high always, for the driver's way round a dead interrupt.
++ *
++ * 9 Dec, after the phone's own chip stopped sending fingers: "wait" makes it
++ * wait, once the host has read a frame with no finger, for the handshake bit
++ * to turn before it posts another (a finger meanwhile is held back, its pin
++ * left high, its registers as they were), as the phone's did; "drop" does the
++ * same and loses the next handshake written, as one lost to a bus error;
++ * "free" is as before.
 + */
 +#define CY_FRAME        32
 +
@@ -216,6 +242,10 @@ diff -ru a/src/qemu/hw/arm/htcleo/htcleo_i2cdev.c b/src/qemu/hw/arm/htcleo/htcle
 +    int wn;                     /* data bytes written in this transfer */
 +    bool pending, read_count;
 +    unsigned handshakes, frames;
++    bool wait, waiting, kept;   /* 9 Dec: see above; kept: a frame held back */
++    uint8_t next[CY_FRAME];     /* a frame held back while it waits */
++    int drop;                   /* handshakes still to be lost */
++    unsigned lost;
 +    QEMUTimer *leave;
 +};
 +
@@ -270,7 +300,7 @@ diff -ru a/src/qemu/hw/arm/htcleo/htcleo_i2cdev.c b/src/qemu/hw/arm/htcleo/htcle
 +void htcleo_cyttsp_touch(I2CSlave *d, bool down, int x, int y)
 +{
 +    HtcleoCyttsp *s = HTCLEO_CYTTSP(d);
-+    uint8_t *f = s->frame;
++    uint8_t *f = s->waiting ? s->next : s->frame;
 +
 +    if (s->state != CY_RUN) {
 +        qemu_log("htcleo-cyttsp: touched while not running its program: "
@@ -291,8 +321,27 @@ diff -ru a/src/qemu/hw/arm/htcleo/htcleo_i2cdev.c b/src/qemu/hw/arm/htcleo/htcle
 +    } else {
 +        qemu_log("htcleo-cyttsp: finger lifted\n");
 +    }
++    if (s->waiting) {
++        s->kept = true;
++        qemu_log("htcleo-cyttsp: held back: it waits for the handshake\n");
++        return;
++    }
 +    s->pending = true;
 +    cy_update_irq(s);
++}
++
++/* 9 Dec: "free", "wait" or "drop" (see above) */
++void htcleo_cyttsp_hs(I2CSlave *d, int how)
++{
++    HtcleoCyttsp *s = HTCLEO_CYTTSP(d);
++
++    s->wait = how > 0;
++    s->drop = how > 1 ? 1 : 0;
++    if (!s->wait) {
++        s->waiting = s->kept = false;
++    }
++    qemu_log("htcleo-cyttsp: the handshake %s\n", how > 1 ? "waited for, the "
++             "next one lost" : how ? "waited for" : "free");
 +}
 +
 +static void cy_written(HtcleoCyttsp *s)
@@ -322,10 +371,27 @@ diff -ru a/src/qemu/hw/arm/htcleo/htcleo_i2cdev.c b/src/qemu/hw/arm/htcleo/htcle
 +                 "modelled\n", s->start, s->wn);
 +        return;
 +    }
++    if ((s->w[0] ^ s->frame[0]) == 0x80 && s->drop > 0) {
++        s->drop--;
++        s->lost++;
++        qemu_log("htcleo-cyttsp: host mode 0x%02x, the handshake LOST, as to "
++                 "a bus error (%u)\n", s->w[0], s->lost);
++        return;
++    }
 +    if ((s->w[0] ^ s->frame[0]) == 0x80) {
 +        s->handshakes++;
 +        qemu_log("htcleo-cyttsp: host mode 0x%02x, the handshake (%u)\n",
 +                 s->w[0], s->handshakes);
++        if (s->waiting) {
++            s->waiting = false;
++            if (s->kept) {
++                memcpy(s->frame + 2, s->next + 2, CY_FRAME - 2);
++                s->kept = false;
++                s->pending = true;
++                qemu_log("htcleo-cyttsp: the frame held back, posted after "
++                         "the handshake\n");
++            }
++        }
 +    } else {
 +        qemu_log("htcleo-cyttsp: host mode 0x%02x\n", s->w[0]);
 +    }
@@ -365,6 +431,9 @@ diff -ru a/src/qemu/hw/arm/htcleo/htcleo_i2cdev.c b/src/qemu/hw/arm/htcleo/htcle
 +            s->read_count = false;
 +            s->pending = false;
 +            s->frames++;
++            if (s->wait && !s->waiting && !s->frame[2]) {
++                s->waiting = true;      /* no finger read: now the handshake */
++            }
 +            cy_update_irq(s);
 +        }
 +        break;
@@ -445,7 +514,7 @@ diff -ru a/src/qemu/hw/arm/htcleo/htcleo_i2cdev.c b/src/qemu/hw/arm/htcleo/htcle
  /* AKM8973 compass                                                     */
  /* ------------------------------------------------------------------ */
  
-@@ -937,6 +1203,12 @@
+@@ -937,6 +1253,12 @@
          .instance_size = sizeof(HtcleoTps),
          .class_init = tps_class_init,
      }, {
@@ -460,8 +529,8 @@ diff -ru a/src/qemu/hw/arm/htcleo/htcleo_i2cdev.c b/src/qemu/hw/arm/htcleo/htcle
          .instance_size = sizeof(HtcleoAkm),
 diff -ru a/src/qemu/hw/arm/htcleo/htcleo_i2cdev.h b/src/qemu/hw/arm/htcleo/htcleo_i2cdev.h
 --- a/src/qemu/hw/arm/htcleo/htcleo_i2cdev.h	2026-12-08 18:30:11.411697100 +0000
-+++ b/src/qemu/hw/arm/htcleo/htcleo_i2cdev.h	2026-12-08 20:47:39.885188800 +0000
-@@ -27,5 +27,16 @@
++++ b/src/qemu/hw/arm/htcleo/htcleo_i2cdev.h	2026-12-09 15:18:15.649359700 +0000
+@@ -27,5 +27,18 @@
  void htcleo_tps65200_set_cable(I2CSlave *tps, int cable);
  /* x, y in controller units (6..576, 6..952) */
  void htcleo_ts_touch(I2CSlave *ts, bool down, int x, int y);
@@ -476,5 +545,7 @@ diff -ru a/src/qemu/hw/arm/htcleo/htcleo_i2cdev.h b/src/qemu/hw/arm/htcleo/htcle
 +void htcleo_cyttsp_touch(I2CSlave *ts, bool down, int x, int y);
 +/* its interrupt pin working, or dead (left high whatever it has) */
 +void htcleo_cyttsp_irq_on(I2CSlave *ts, bool on);
++/* 9 Dec: the handshake 0 free, 1 waited for after a frame with no finger, 2 and the next one lost */
++void htcleo_cyttsp_hs(I2CSlave *ts, int how);
  
  #endif

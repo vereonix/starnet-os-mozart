@@ -39,7 +39,36 @@
  * are taken as plain pins (power-gpios, reset-gpios, irq-gpios), with no pin setup state in the tree: the pin
  * driver sets each up when it is taken, and a state claimed them first, so the driver's claim was refused.
  *
- * Not proved on the phone: any of it. Tested against a stand-in for the chip in qemu-hd2 (kernel/touch/).
+ * 9 Dec, on the phone (SOS 3, started over the cable): it worked, Vereonix used it, then it stopped. The chip had sent a
+ * frame with no finger and was waiting for its handshake, which never came: one was lost to a bus error (the tilt
+ * sensor shares the bus), and the driver had gone over to reading every 20 ms, where it only sent the handshake on
+ * the first frame after a lift. Read by hand, register 0 said 84 80 00 the same every time; one handshake written by
+ * hand and the next frame had a finger. Vereonix: "touch screen isi not working". So now: a frame with no finger that
+ * was read by looking gets its handshake anyway if none was sent for CY_HS_MS; with the interrupt working the chip is
+ * also looked at once every CY_IDLE_MS while nothing touches, in case it waits with its pin high; a read that failed
+ * no longer counts as an interrupt with no finger; the clocks start at the probe, not at 0, which jiffies does not
+ * pass for five minutes (so 80 lifts in all, not in a second, had switched the interrupt off); and a handshake whose
+ * write failed is tried again (hs_retry, the tilt session's, 9 Dec 14:34).
+ *
+ * 9 Dec, evening, with touch working on the phone (SOS 6.0): Vereonix held it his thumb way (upside down, the face buttons
+ * at the top) and could not pull Starnet OS's bar down: "I can't open the settings while the phone is in Thumb
+ * orientation (upsidedown) as the setting swipe is from top of screen its not working from its over the face
+ * buttons". Upside down the page's top edge is the panel's bottom, the keys, and a finger that came down on a key
+ * was sent as that key at once, so the swipe never reached Starnet OS. Now a finger that comes down on the keys waits
+ * (CY_KEYWAIT): if it goes up onto the screen, key_out screen pixels past the keys' line, it becomes a touch that came
+ * in at the screen's bottom edge, where it crossed, and moves on from there (a swipe in from that edge, whichever way
+ * the phone is held); if it lifts first it is a press of the key (down and up together); if it stays key_wait_ms
+ * within key_still of where it came down it is the key, sent then, and stays the key (held jobs, as SEARCH held). His
+ * touch training that evening (docs/handset/touch-training/2026-12-09-221927.md): all 8 of his swipes from the buttons'
+ * edge began on a key, every way up, even when asked to start from the edge; a plain press was on its key 73 to 120 ms,
+ * a swipe from it 133 to 298 ms until it lifted. So time alone cannot part them: the moving up decides. All three are
+ * module parameters (writable, under
+ * /sys/module/cy8c_touch/parameters/), so the touch training's figures can be tried without a new kernel. trace, also
+ * there, logs every frame with a finger at debug level (raw x, y, pressure), for the training's log; off by default.
+ *
+ * Proved on the phone (9 Dec): the chip, its pins, leaving the bootloader, frames, fingers (touch: down lines while
+ * Vereonix used it). Not yet: the stall's fix. Tested against a stand-in for the chip in qemu-hd2 (kernel/touch/),
+ * which since 9 Dec can also wait for the handshake, lose one, and leave a transfer unanswered.
  */
 #include <linux/delay.h>
 #include <linux/gpio/consumer.h>
@@ -68,6 +97,22 @@
 #define CY_POLL_MS	20
 #define CY_STORM	80		/* interrupts in a second with no finger: the pin is not what we think */
 #define CY_FAILS	20		/* reads failed in a row before the looks slow down (the bus is shared) */
+#define CY_HS_MS	200		/* a frame with no finger read by looking: its handshake sent if none for this long */
+#define CY_IDLE_MS	1000		/* the interrupt working and nothing heard for this long: looked at anyway */
+
+/* 9 Dec, evening: a swipe in from over the face buttons (the head of this file); both can be changed while it runs */
+static unsigned int key_wait_ms = 300;
+module_param(key_wait_ms, uint, 0644);
+MODULE_PARM_DESC(key_wait_ms, "a finger held still on a touch key this long without lifting is that key, sent then");
+static unsigned int key_still = 20;
+module_param(key_still, uint, 0644);
+MODULE_PARM_DESC(key_still, "screen pixels up from where it came down a finger on a key may roll and still be a press");
+static unsigned int key_out = 12;
+module_param(key_out, uint, 0644);
+MODULE_PARM_DESC(key_out, "screen pixels past the keys' line a finger from a key must go to be a swipe in from the edge");
+static bool trace;
+module_param(trace, bool, 0644);
+MODULE_PARM_DESC(trace, "every frame with a finger logged at debug level, raw: for the touch training");
 
 struct cy8c {
 	struct i2c_client *client;
@@ -78,16 +123,21 @@ struct cy8c {
 	int irq;
 	bool polling;			/* no interrupt, or one switched off: read every CY_POLL_MS */
 	unsigned long last_read;	/* jiffies */
-	unsigned int irqs, frames, errors, touches;
+	unsigned int irqs, frames, errors, touches, handshakes, swipes_in, key_taps;
+	unsigned long hs_at;		/* jiffies: the last handshake written */
 	unsigned int fails;		/* reads failed in a row: past CY_FAILS the looks slow to one a second */
 	unsigned long storm_at;
 	unsigned int storm_n;
 
 	int id;				/* the chip's id for the finger followed (0: it gives none, the first), -1 none */
 	bool wait_up;			/* the finger followed lifted while others stayed: wait for none */
-	enum { CY_NONE, CY_SCREEN, CY_KEY, CY_NOWHERE } on;	/* where the finger followed came down */
+	enum { CY_NONE, CY_SCREEN, CY_KEY, CY_KEYWAIT } on;	/* where the finger followed is: KEYWAIT, on the keys
+							 * and not yet sent (key 0: between two, or left of Back) */
 	unsigned int key;		/* the touch key it is on */
+	unsigned long key_at;		/* jiffies: when it came down on the keys */
+	int key_x, key_y;		/* and where, on the screen's scale */
 	int last_n;
+	bool hs_retry;			/* a handshake write failed (the bus is shared): do it again at the next frame */
 };
 
 static int cy_read(struct cy8c *c, u8 reg, u8 *buf, int len)
@@ -219,6 +269,12 @@ static void cy_lift(struct cy8c *c)
 	if (c->on == CY_KEY) {
 		input_report_key(c->input, c->key, 0);
 		input_sync(c->input);
+	} else if (c->on == CY_KEYWAIT && c->key) {	/* lifted before key_wait_ms, never left the keys: a press */
+		c->key_taps++;
+		input_report_key(c->input, c->key, 1);
+		input_sync(c->input);
+		input_report_key(c->input, c->key, 0);
+		input_sync(c->input);
 	} else if (c->on == CY_SCREEN) {
 		input_report_abs(c->input, ABS_PRESSURE, 0);
 		input_report_key(c->input, BTN_TOUCH, 0);
@@ -229,8 +285,8 @@ static void cy_lift(struct cy8c *c)
 	c->id = -1;
 }
 
-/* one frame read and told; under c->lock. polled: not brought by the interrupt */
-static void cy_frame(struct cy8c *c, bool polled)
+/* one frame read and told; under c->lock. polled: not brought by the interrupt. False: it could not be read */
+static bool cy_frame(struct cy8c *c, bool polled)
 {
 	static const u8 at[4] = { 3, 9, 16, 22 };
 	struct device *dev = &c->client->dev;
@@ -243,14 +299,14 @@ static void cy_frame(struct cy8c *c, bool polled)
 			dev_err(dev, "touch: a frame could not be read (%u so far)\n", c->errors);
 		if (++c->fails == CY_FAILS)
 			dev_err(dev, "touch: %d reads failed in a row: looking once a second, to spare the bus\n", CY_FAILS);
-		return;
+		return false;
 	}
 	if (c->fails >= CY_FAILS)
 		dev_info(dev, "touch: the chip answers again after %u failed reads\n", c->fails);
 	c->fails = 0;
 	c->frames++;
 	if (f[1] & CY_BAD_FRAME)
-		return;
+		return true;
 	n = f[2] & 0x0f;
 	if (n > 4)
 		n = 4;
@@ -260,8 +316,15 @@ static void cy_frame(struct cy8c *c, bool polled)
 	ids[3] = f[21] & 0x0f;
 
 	/* the handshake, as Windows: only a frame with no finger, and polled only the first after a lift */
-	if (!n && (!polled || c->last_n))
-		cy_write1(c, 0, f[0] ^ CY_HST_HANDSHAKE);
+	/* 9 Dec: a handshake lost to a bus error left the chip waiting for it for good: no finger was ever sent again
+	 * (seen on the phone while the tilt sensor shared the bus), so a failed one is tried again until it goes */
+	/* 9 Dec: and one read by looking gets it anyway after CY_HS_MS with none, for a chip still waiting for one lost */
+	if (!n && (!polled || c->last_n || c->hs_retry || time_after(jiffies, c->hs_at + msecs_to_jiffies(CY_HS_MS)))) {
+		c->hs_retry = cy_write1(c, 0, f[0] ^ CY_HST_HANDSHAKE) != 0;
+		c->hs_at = jiffies;
+		if (!c->hs_retry)
+			c->handshakes++;
+	}
 	c->last_n = n;
 
 	/* the finger followed: by its id while the chip gives ids, else the first */
@@ -272,13 +335,13 @@ static void cy_frame(struct cy8c *c, bool polled)
 		if (idx < 0) {
 			cy_lift(c);
 			c->wait_up = n > 0;
-			return;
+			return true;
 		}
 	} else {
 		if (!n)
 			c->wait_up = false;
 		if (!n || c->wait_up)
-			return;
+			return true;
 		idx = 0;
 		c->id = ids[0];
 	}
@@ -288,44 +351,69 @@ static void cy_frame(struct cy8c *c, bool polled)
 	z = f[at[idx] + 4];
 	x = clamp((rx - 15) * (CY_W - 1) / 994, 0, CY_W - 1);
 	y = (ry - 6) * (CY_H - 1) / 894;
+	if (trace)
+		dev_printk(KERN_DEBUG, dev, "touch: f %d %d %d %d\n", rx, ry, z, n);
 
 	if (c->on == CY_NONE) {
 		c->touches++;
 		if (y > CY_KEYS_Y) {
 			c->key = cy_key(x);
-			c->on = c->key ? CY_KEY : CY_NOWHERE;	/* between two keys: followed, nothing sent, until it lifts */
+			c->on = CY_KEYWAIT;	/* nothing sent yet: a press, the key held, or a swipe up onto the screen */
+			c->key_at = jiffies;
+			c->key_x = x;
+			c->key_y = y;
 			dev_info(dev, "touch: down on the keys, raw %d,%d, x %d: %s%s\n", rx, ry, x, cy_key_name(c->key),
 				 c->touches == 1 ? (polled ? " (the first, read by looking)" : " (the first, by its interrupt)") : "");
-			if (c->key) {
-				input_report_key(c->input, c->key, 1);
-				input_sync(c->input);
-			}
-			return;
+			return true;
 		}
 		dev_info(dev, "touch: down, raw %d,%d, on the screen %d,%d%s\n", rx, ry, x, clamp(y, 0, CY_H - 1),
 			 c->touches == 1 ? (polled ? " (the first, read by looking)" : " (the first, by its interrupt)") : "");
 		c->on = CY_SCREEN;
 	}
+	if (c->on == CY_KEYWAIT) {
+		if (y <= CY_KEYS_Y - (int)key_out) {	/* up onto the screen: a touch that came in at its bottom edge */
+			c->on = CY_SCREEN;
+			c->swipes_in++;
+			dev_info(dev, "touch: from %s onto the screen at %d,%d after %u ms: in from the edge\n",
+				 c->key ? cy_key_name(c->key) : "the keys", x, clamp(y, 0, CY_H - 1),
+				 jiffies_to_msecs(jiffies - c->key_at));
+			input_report_abs(c->input, ABS_X, x);	/* down at the edge, then on to here below */
+			input_report_abs(c->input, ABS_Y, CY_H - 1);
+			input_report_abs(c->input, ABS_PRESSURE, z ?: 1);
+			input_report_key(c->input, BTN_TOUCH, 1);
+			input_sync(c->input);
+		} else if (c->key && c->key_y - y < (int)key_still &&
+			   time_after_eq(jiffies, c->key_at + msecs_to_jiffies(key_wait_ms))) {
+			c->on = CY_KEY;	/* held still there: the key, and it stays the key */
+			input_report_key(c->input, c->key, 1);
+			input_sync(c->input);
+			return true;
+		} else {
+			return true;
+		}
+	}
 	if (c->on != CY_SCREEN)
-		return;
+		return true;
 	input_report_abs(c->input, ABS_X, x);
 	input_report_abs(c->input, ABS_Y, clamp(y, 0, CY_H - 1));
 	input_report_abs(c->input, ABS_PRESSURE, z ?: 1);
 	input_report_key(c->input, BTN_TOUCH, 1);
 	input_sync(c->input);
+	return true;
 }
 
 static irqreturn_t cy_irq(int irq, void *data)
 {
 	struct cy8c *c = data;
-	bool storm = false;
+	bool storm = false, read;
 	int n;
 
 	mutex_lock(&c->lock);
 	c->irqs++;
-	cy_frame(c, false);
+	read = cy_frame(c, false);
 	n = c->last_n;
-	if (!n) {
+	/* 9 Dec: only a frame read with no finger counts; a read the bus refused is not the pin's fault */
+	if (read && !n) {
 		if (time_after(jiffies, c->storm_at + HZ)) {
 			c->storm_at = jiffies;
 			c->storm_n = 0;
@@ -340,8 +428,12 @@ static irqreturn_t cy_irq(int irq, void *data)
 		c->polling = true;
 		return IRQ_HANDLED;
 	}
-	/* a level interrupt comes back at once while the pin is low: at most about 120 frames a second */
-	usleep_range(8000, 9000);
+	/* a level interrupt comes back at once while the pin is low: at most about 120 frames a second, and after a
+	 * read that failed 20 ms, to leave the shared bus be */
+	if (read)
+		usleep_range(8000, 9000);
+	else
+		usleep_range(20000, 21000);
 	return IRQ_HANDLED;
 }
 
@@ -357,6 +449,8 @@ static void cy_watch(struct work_struct *w)
 		look = true;			/* no interrupt yet: it may never come */
 	else if (c->on != CY_NONE && time_after(jiffies, c->last_read + msecs_to_jiffies(250)))
 		look = true;			/* a finger down and nothing heard for a while: its lift may have been missed */
+	else if (c->on == CY_NONE && time_after(jiffies, c->last_read + msecs_to_jiffies(CY_IDLE_MS)))
+		look = true;			/* 9 Dec: nothing for a second: the chip may wait for a handshake, its pin high */
 	else
 		look = c->pin && gpiod_get_value_cansleep(c->pin) > 0 &&
 		       time_after(jiffies, c->last_read + msecs_to_jiffies(CY_WATCH_MS));
@@ -377,8 +471,10 @@ static ssize_t state_show(struct device *dev, struct device_attribute *a, char *
 {
 	struct cy8c *c = dev_get_drvdata(dev);
 
-	return sysfs_emit(buf, "interrupts %u frames %u touches %u errors %u %s\n", c->irqs, c->frames, c->touches,
-			  c->errors, c->polling ? "polling" : c->irq > 0 ? "interrupt" : "none");
+	return sysfs_emit(buf, "interrupts %u frames %u touches %u errors %u handshakes %u %s swipes in %u key presses %u\n",
+			  c->irqs, c->frames,
+			  c->touches, c->errors, c->handshakes, c->polling ? "polling" : c->irq > 0 ? "interrupt" : "none",
+			  c->swipes_in, c->key_taps);
 }
 static DEVICE_ATTR_RO(state);
 
@@ -400,6 +496,10 @@ static int cy_probe(struct i2c_client *client)
 		return -ENOMEM;
 	c->client = client;
 	c->id = -1;
+	/* 9 Dec: from now, not 0. jiffies starts five minutes short of wrapping (INITIAL_JIFFIES), so against 0 no time
+	 * was "after" for the first five minutes: the storm count never began a new second, and 80 lifts in all (not in a
+	 * second) switched the interrupt off. Likely how SOS 3 went over to reading every 20 ms on the phone */
+	c->storm_at = c->hs_at = c->last_read = jiffies;
 	mutex_init(&c->lock);
 	i2c_set_clientdata(client, c);
 

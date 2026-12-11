@@ -106,6 +106,14 @@ f 'd 512 700'; f 'd 512 620'; f 'd 512 540'; f 'd 512 460'; f 'd 512 400'; f u
 upto '^PAGE 1[^0-9]*$' 10 $p; check "the lock screen swiped up: Starnet OS goes to its home page" $?
 n 'touch: down, raw 512,700, on the screen 239,620 (the first, by its interrupt)' >/dev/null; check "the first finger read by its interrupt, at 239,620 (Windows' sums: (x - 15) * 479 / 994, (y - 6) * 799 / 894)" $?
 m 'htcleo-cyttsp: host mode 0x84, the handshake' >/dev/null; check "on the lift the handshake bit turned, as Windows does" $?
+# 9 Dec: 90 quick taps in the first minutes, left of BACK (nothing sent), after the first finger. Before, the storm count's clock began at 0,
+# which jiffies does not pass for five minutes, so 80 lifts in all switched the interrupt off (likely SOS 3 on the phone)
+T0=$(date +%s)
+i=0; while [ $i -lt 90 ]; do f 'd 8 950'; f u; i=$((i+1)); done
+sleep 1
+[ "$(n 'touch: its interrupt fires on and on')" = 0 ]; check "90 taps in $(( $(date +%s) - T0 )) s, in the first five minutes: the interrupt stays on" $?
+[ "$(n 'touch: down on the keys, raw 8,950')" -ge 80 ]; check "and they were read ($(n 'touch: down on the keys, raw 8,950') lines)" $?
+
 sleep 2; q screendump $R/a2-home.ppm
 
 # sideways on the home page: 800,500 to 300,500 (the screen's 380 to 144)
@@ -114,8 +122,8 @@ f 'd 800 500'; f 'd 650 500'; f 'd 500 500'; f 'd 300 500'; f u
 upto '^HP 1[^0-9]*$' 10 $h; check "a sideways swipe turns the home page (x the right way round)" $?
 
 # the three touch keys under the screen: y 950 is the screen's 843, below its 810
-k=$(n '^KEY BACK down'); f 'd 87 950'; sleep 1; f u
-upto '^KEY BACK up' 10 0 && [ "$(n '^KEY BACK down')" -gt $k ]; check "the touch key at x 34: BACK, down and up" $?
+kb=$(n '^KEY BACK down'); f 'd 87 950'; sleep 1; f u     # kb: upto() uses k as its own count (found 9 Dec)
+upto '^KEY BACK up' 10 0 && [ "$(n '^KEY BACK down')" -gt $kb ]; check "the touch key at x 34: BACK, down and up" $?
 n 'touch: down on the keys, raw 87,950, x 34: BACK' >/dev/null; check "the driver says BACK" $?
 f 'd 512 950'; sleep 1; f u
 upto '^KEY START up' 10 0; check "the touch key at x 239: START" $?
@@ -128,10 +136,34 @@ f 'd 512 600'; f 'd 512 800'; f 'd 512 950'; f 'd 512 990'; sleep 1; f u; sleep 
 f 'd 5 950'; sleep 1; f u; sleep 1
 [ "$(n 'touch: down, raw')" -gt $s0 ] && [ "$(n '^KEY ')" = $kk ]; check "slid from the screen onto the keys: still the screen, no key" $?
 n 'touch: down on the keys, raw 5,950, x 0: none' >/dev/null; check "a finger left of the BACK key: nothing sent" $?
+# 9 Dec, night, from Vereonix's touch training: his swipes from the face buttons' edge all began on a key, so a finger that
+# lands on a key and goes up onto the screen is a swipe in from the bottom edge, not the key; a quick press is still the key
+kk=$(n '^KEY ')
+f 'd 512 960'; f 'd 512 930'; f 'd 512 880'; f 'd 512 800'; f 'd 512 700'; f 'd 512 600'; f u; sleep 1
+n 'touch: from START onto the screen at' >/dev/null && [ "$(n '^KEY ')" = $kk ]; check "from the START key up onto the screen: a swipe in from the edge, no key sent" $?
+ks=$(n '^KEY SEARCH up'); f 'd 900 950'; f u
+upto '^KEY SEARCH up' 10 $ks; check "a quick press of SEARCH, lifted at once: the key, down and up on the lift" $?
 [ "$(m 'the handshake')" -ge 6 ]; check "the handshake turned on each lift ($(m 'the handshake') times)" $?
 [ "$(n "$ERRS")" = 0 ]; check "still no error from the touch driver" $?
 [ "$(grep -a 'scheduling while atomic\|BUG:\|Kernel panic\|nobody cared' $R/uart1.log | grep -vc 'irq 58:')" = 0 ]
 check "no BUG, panic or unanswered interrupt (but the USB one, 58, which the emulator never clears: known since 2 Dec)" $?
+
+# 9 Dec, as on the phone: the chip waits for the handshake after a frame with no finger, and one is lost
+q qom-set /machine cypress-hs wait || say "could not make it wait"
+s0=$(n 'touch: down, raw 300,300')
+f 'd 300 300'; sleep 1; f u; sleep 1
+[ "$(n 'touch: down, raw 300,300')" -gt $s0 ]; check "with the chip waiting for each handshake, a tap still comes" $?
+q qom-set /machine cypress-hs drop || say "could not make it lose one"
+# 10 Dec: the next finger comes 0.3 s after the lift. With a second between them, as before, the driver's own look (once a
+# second while nothing touches) could send the handshake before the finger came, so nothing was held back and the check
+# below failed by chance (once on 8.0, once on 10.0; the finger came both times)
+s1=$(n 'touch: down, raw 700,300')
+f 'd 300 320'; sleep 1; f u; sleep 0.3 2>/dev/null || sleep 1
+f 'd 700 300'; sleep 4; f u; sleep 1
+[ "$(m 'the handshake LOST')" -ge 1 ]; check "the stand-in lost the lift's handshake, as to a bus error" $?
+m 'the frame held back, posted after the handshake' >/dev/null; check "the next finger held back by the chip, until the driver sent the handshake again by itself" $?
+[ "$(n 'touch: down, raw 700,300')" -gt $s1 ]; check "and that finger came (before 9 Dec it never did)" $?
+q qom-set /machine cypress-hs free
 stop; keep a
 
 # ---- the second start: its interrupt pin dead from the first ---------------------------------------------------
