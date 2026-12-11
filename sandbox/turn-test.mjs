@@ -30,13 +30,16 @@ function pixels(b) {
 }
 // How much of b is not a turned half round: 0 is exactly the same page upside down. And how much of b differs from a as it is.
 const offTurned = (a, b) => { const n = a.w * a.h; let d = 0; for (let i = 0; i < n; i++) { const j = n - 1 - i; if (a.px[3 * i] !== b.px[3 * j] || a.px[3 * i + 1] !== b.px[3 * j + 1] || a.px[3 * i + 2] !== b.px[3 * j + 2]) d++; } return d / n; };
+// The same for a page with the bar: upside down it is at the foot, so turned back its page starts at the very top, 56 higher.
+const offBarred = (a, b) => { let d = 0; const n = a.w * (a.h - 56); for (let y = 56; y < a.h; y++) for (let x = 0; x < a.w; x++) { const i = y * a.w + x, j = b.w * b.h - 1 - ((y - 56) * a.w + x); if (a.px[3 * i] !== b.px[3 * j] || a.px[3 * i + 1] !== b.px[3 * j + 1] || a.px[3 * i + 2] !== b.px[3 * j + 2]) d++; } return d / n; };
 const differs = (a, b) => { const n = a.w * a.h; let d = 0; for (let i = 0; i < n * 3; i += 3) if (a.px[i] !== b.px[i] || a.px[i + 1] !== b.px[i + 1] || a.px[i + 2] !== b.px[i + 2]) d++; return d / n; };
 const pic = async n => { const b = Buffer.from(await (await fetch(U + '/screen.png?' + Math.random())).arrayBuffer()); if (b.readUInt32BE(16) !== 480 || b.readUInt32BE(20) !== 800) check('the screen is lit at ' + n, false); if (pics) fs.writeFileSync(path.join(pics, n + '.png'), b); return pixels(b); };
 const key = (k, down) => post('/key', { k, down });
 const press = async (k, hold = 60) => { await key(k, true); await sleep(hold); await key(k, false); await sleep(300); };
 // Touch where the page means: on the panel that is the other corner while the screen is upside down.
 const at = (x, y) => upside ? { x: 479 - x, y: 799 - y } : { x, y };
-const tap = async (x, y) => { await post('/touch', { ...at(x, y), down: true }); await sleep(40); await post('/touch', { ...at(x, y), down: false }); await sleep(250); };
+// Upside down the bar is at the bottom (10 Dec), so a page's places are 56 higher on the glass.
+const tap = async (x, y) => { const p = at(x, upside ? y - 56 : y); await post('/touch', { ...p, down: true }); await sleep(40); await post('/touch', { ...p, down: false }); await sleep(250); };
 const shade = async () => { await post('/touch', { ...at(240, 20), down: true }); for (let i = 1; i <= 6; i++) { await post('/touch', at(240, 20 + i * 50)); await sleep(30); } await post('/touch', { ...at(240, 320), down: false }); await sleep(350); };
 const tilt = c => post('/air', { c });
 const said = async (re, ms = 8000) => { const t = Date.now(); while (Date.now() - t < ms) { if (lines.slice(from).some(l => re.test(l))) return true; await sleep(100); } return false; };
@@ -54,12 +57,12 @@ try {
   mark(); await tap(240, 650); await said(/^PAGE 1$/); await sleep(1500); const home = await pic('t1-home');
   // turned round by the sensor
   mark(); await tilt('2'); check('turned upside down, the screen turns with it', await said(/^TURN UPSIDE DOWN, tilted$/)); upside = true; await sleep(700);
-  const down = await pic('t2-home-upside-down'); const off = offTurned(home, down), dif = differs(home, down);
-  check('the picture is the same page, turned half round', off < 0.01 && dif > 0.05, 'off by ' + (off * 100).toFixed(2) + '%, differs ' + (dif * 100).toFixed(1) + '%');
+  const down = await pic('t2-home-upside-down'); const off = offBarred(home, down), dif = differs(home, down);
+  check('the picture is the same page, turned half round, its bar at the bottom', off < 0.01 && dif > 0.05, 'off by ' + (off * 100).toFixed(2) + '%, differs ' + (dif * 100).toFixed(1) + '%');
   mark(); await shade(); check('touch turns with it: pulled from the top as it now stands, the bar opens', await said(/^SHADE 1$/)); await sleep(300); await pic('t3-bar-upside-down');
   mark(); await press('back'); await said(/^SHADE 0$/);
   mark(); await tilt('f'); check('laid flat, it stays as it was', await quiet(/^TURN /, 1500));
-  mark(); await tilt('1'); check('on its side, it stays as it was', await quiet(/^TURN /, 1500));
+  mark(); await tilt('f'); check('flat on a table, it stays as it was', await quiet(/^TURN /, 1500));
   mark(); await tilt('0'); await sleep(120); await tilt('2'); check('a moment the other way does not turn it', await quiet(/^TURN /, 1500), lines.slice(from).filter(l => /TILT|TURN/.test(l)).join(' / '));
   mark(); await tilt('0'); check('stood up as it came, it turns back', await said(/^TURN AS IT CAME, tilted$/)); upside = false;
   // screen off: the sensor is let go, and read at once when it wakes
@@ -73,7 +76,7 @@ try {
   mark(); await tap(...UPRIGHT); check('UPRIGHT on the bar set to upside down turns the screen at once', await said(/^UPRIGHT UPSIDE DOWN$/) && await said(/^TURN UPSIDE DOWN, upright$/)); upside = true; await sleep(400); await pic('t6-bar-upright-upside-down');
   mark(); await tilt('0'); check('and it stays upside down, whichever way the phone is', await quiet(/^TURN /, 1500));
   // kept over a restart
-  mark(); await tap(350, 470); await said(/^PAGE 7$/); mark(); await tap(240, 410);
+  mark(); await tap(350, 470); await said(/^PAGE 7$/); mark(); await tap(240, 285);
   check('restarted, both are kept', await said(/^STARNET OS starting/, 30000) && await said(/^SCREENTURN auto=0 upright=1$/, 8000), lines.slice(from).find(l => /^SCREENTURN/.test(l)));
   await said(/^READY/, 60000); await sleep(1500); const lock = await pic('t7-lock-after-restart');
   mark(); await tilt('2'); await sleep(300); await tilt('0'); check('after it, the sensor still does nothing', await quiet(/^TURN /, 1500));

@@ -136,8 +136,8 @@ static void apSide(int go) {
   if (!fork()) relay(st, port);
   int l = listenOn("10.0.2.15", 9100);
   for (;;) { int k = accept4(l, 0, 0, SOCK_CLOEXEC); if (k < 0) continue; if (read(k, &c, 1) == 1) { if (c == 'd' && ap) { kill(ap, SIGTERM); waitpid(ap, 0, 0); ap = 0; dprintf(2, "AIR access points off\n"); } if (c == 'u' && !ap) { ap = hostapd(); sleep(1); up("wlan1", "192.168.77.1"); dprintf(2, "AIR access points on\n"); }
-      if (c == 'p') battery("61", "Charging"); if (c == 'q') battery("100", "Full"); if (c == 'b') battery("9", "Discharging"); if (c == 'n') battery("72", "Discharging");
-      if (c == '0') tiltTo(0, 256, 0, "standing as it came"); if (c == '2') tiltTo(0, -256, 0, "upside down"); if (c == '1') tiltTo(256, 0, 0, "on its side"); if (c == 'f') tiltTo(0, 0, 256, "flat");
+      if (c == 'p') battery("61", "Charging"); if (c == 'q') battery("100", "Full"); if (c == 'b') battery("9", "Discharging"); if (c == 'y') battery("20", "Discharging"); if (c == 'z') battery("20", "Charging"); if (c == 'n') battery("72", "Discharging");
+      if (c == '0') tiltTo(0, 256, 0, "standing as it came"); if (c == '2') tiltTo(0, -256, 0, "upside down"); if (c == '1') tiltTo(256, 0, 0, "on its side"); if (c == '3') tiltTo(-256, 0, 0, "on its side, buttons left"); if (c == 'f') tiltTo(0, 0, 256, "flat");
       if (c == 'l') { char b[4096]; int f = open("/hostapd.log", O_RDONLY), n; lseek(f, -4000, SEEK_END); while ((n = read(f, b, sizeof b)) > 0) (void)!write(k, b, n); close(f); } } close(k); }
 }
 int main(void) {

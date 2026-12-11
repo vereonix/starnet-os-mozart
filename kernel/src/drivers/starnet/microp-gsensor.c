@@ -33,6 +33,7 @@
 #include <linux/mutex.h>
 #include <linux/of.h>
 
+#define MGS_POWER_CMD		0x21	/* write 1: the MicroP's sensor on (1) or off (0) */
 #define BMA150_CHIP_ID_REG	0x00
 #define BMA150_CHIP_ID		0x02
 #define BMA150_CTRL_0_REG	0x0A	/* bit 0 sleep; bit 1 soft reset, never written */
@@ -103,6 +104,25 @@ static int mgs_sleep(struct mgs *g, bool sleep)
 	return r ? r : mgs_reg_set(g, BMA150_CTRL_0_REG, (v & ~0x03) | sleep);
 }
 
+/*
+ * The MicroP's own switch for the sensor (9 Dec 2026, found in the Mozart's HtcSensorDrv.dll, GSNREnable at 0xee21d19c
+ * and GSNRDisable at 0xee21d390: UPI2CWriteMultiByteCommand(0xCC, 0x21, 1, {1 or 0})). Until it is sent the MicroP
+ * answers every sensor command with zeros (the chip id read 0x00, and the first real command could leave the shared
+ * I2C bus stuck busy, which also took touch and the charger down). Windows sends it before the first register write.
+ */
+static int mgs_power(struct mgs *g, bool on)
+{
+	u8 v = on;
+	int r;
+
+	mutex_lock(&g->lock);
+	r = mgs_send(g, MGS_POWER_CMD, &v, 1);
+	mutex_unlock(&g->lock);
+	if (!r && on)
+		usleep_range(5000, 6000);
+	return r;
+}
+
 static int mgs_xyz(struct mgs *g, s16 *xyz)
 {
 	u8 ask = 1, b[6];
@@ -153,11 +173,21 @@ static void mgs_poll(struct input_dev *in)
 static int mgs_open(struct input_dev *in)
 {
 	struct mgs *g = input_get_drvdata(in);
-	int r = mgs_sleep(g, false);
+	u8 rb = 0;
+	int r = mgs_power(g, true);
 
+	if (r) {
+		dev_warn(&g->client->dev, "the MicroP would not switch the sensor on (%d)\n", r);
+		return 0;
+	}
+	r = mgs_sleep(g, false);
 	if (r)
 		dev_warn(&g->client->dev, "would not wake (%d)\n", r);
 	usleep_range(2000, 3000);		/* the BMA150 starts in about 1 ms */
+	/* the range and filter again: they do not survive the switch off */
+	if (!mgs_reg_get(g, BMA150_RANGE_BW_REG, &rb))
+		mgs_reg_set(g, BMA150_RANGE_BW_REG, rb & 0xe0);
+	msleep(35);				/* HTC's driver waits 35 ms before its first reading */
 	return 0;
 }
 
@@ -166,6 +196,7 @@ static void mgs_close(struct input_dev *in)
 	struct mgs *g = input_get_drvdata(in);
 
 	mgs_sleep(g, true);
+	mgs_power(g, false);
 	mgs_report(g, NULL);
 }
 
@@ -197,9 +228,14 @@ static int mgs_probe(struct i2c_client *client)
 	}
 
 	/* no answer to a sensor command: no sensor, and Starnet OS goes by UPRIGHT */
-	r = mgs_reg_get(g, BMA150_CHIP_ID_REG, &id);
+	r = mgs_power(g, true);
 	if (r)
+		return dev_err_probe(dev, r, "the MicroP did not take the sensor's switch on\n");
+	r = mgs_reg_get(g, BMA150_CHIP_ID_REG, &id);
+	if (r) {
+		mgs_power(g, false);
 		return dev_err_probe(dev, r, "the MicroP did not answer for the tilt sensor\n");
+	}
 	if (id != BMA150_CHIP_ID)
 		dev_warn(dev, "chip id 0x%02x, not the BMA150's 0x02: read as one all the same\n", id);
 	/* +-2 g and the slowest filter, the chip's own bits kept, as HTC's code sets it */
@@ -209,6 +245,7 @@ static int mgs_probe(struct i2c_client *client)
 	if (r)
 		dev_warn(dev, "range not set (%d)\n", r);
 	mgs_sleep(g, true);
+	mgs_power(g, false);
 
 	g->input = devm_input_allocate_device(dev);
 	if (!g->input)

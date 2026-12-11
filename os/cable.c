@@ -39,6 +39,7 @@
 #include <netinet/tcp.h>
 #include <arpa/inet.h>
 #include "cable.h"
+#include "sound.h"
 #include "wifi.h"
 
 static char dev[64]; static long long bornMs;
@@ -161,11 +162,14 @@ static void cmdHelp(void) {
     "poke <addr> <value>         one word written, then read back",
     "i2c <bus> <addr> <reg> [v]  a chip's register read, or written",
     "i2cscan <bus>               which addresses answer on a bus",
+    "i2cx <bus> <addr> <byte>... [rN]   bytes written as they are, then N read in the same transfer",
     "run <prog> [args]           a program run, its output, its exit (60 s at most)",
     "exec <prog> [args]          Starnet OS replaced by another build of itself, until the next start",
     "screen                      what is on the screen: fb w h bits stride, then base64",
     "key <name> [press|down|up|hold]   search back start power volup voldown half camera",
     "tap <x> <y>  swipe <x> <y> <x2> <y2>   on the page as it stands, 480 x 800",
+    "light [number|auto]         the front light by hand: the list, one look held, or back to the phone",
+    "train                       the touch training started (9 Dec): its log is /tmp/touch-train.log",
     "reboot                      the phone restarted",
     "poweroff                    the phone switched off (the cable goes with it)",
     "sync <word>                answered with the same word: for finding the start of an answer",
@@ -230,7 +234,14 @@ static void cmdLs(const char *p) {
   }
   closedir(d); ok("%d entries", n);
 }
-static void cmdPut(const char *p, long long size, uint32_t want) {
+// A file or a new system coming in (10 Dec): the light says so. The main loop is woken to see it (os_input 5).
+static volatile int taking; static volatile long long takenAt;
+int cable_updating(void) { return taking > 0 || (takenAt && nowMs() - takenAt < 3000); }
+static void takeStart(void) { __sync_add_and_fetch(&taking, 1); os_input(5, 0, 0, 0, 0); }
+static void takeEnd(void) { takenAt = nowMs(); __sync_sub_and_fetch(&taking, 1); os_input(5, 0, 0, 0, 0); }
+static void putFile(const char *p, long long size, uint32_t want);
+static void cmdPut(const char *p, long long size, uint32_t want) { takeStart(); putFile(p, size, want); takeEnd(); }
+static void putFile(const char *p, long long size, uint32_t want) {
   char tmp[300]; snprintf(tmp, sizeof tmp, "%s.part", p);
   int f = open(tmp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0755), bad = f < 0 ? errno : 0;   // read the data all the same, to stay in step
   long long got = 0; uint32_t h = 2166136261u; static char in[8192]; static unsigned char out[6144];
@@ -308,6 +319,23 @@ static void cmdI2c(int bus, int addr, int reg, int val, int scan) {
   close(f);
   if (val < 0) { rowf("0x%02x", d.byte); ok("read"); } else ok("written");
 }
+// 9 Dec, for the tilt sensor behind the MicroP: bytes written to a chip as they are, and, with rN last, N bytes read after
+// them in the same transfer (a repeated start), as the kernel's own drivers do. i2cx <bus> <addr> <byte>... [rN]
+static void cmdI2cx(int bus, int addr, char **v, int nv) {
+  unsigned char wb[16], rb[64]; int nwb = 0, nr = 0;
+  for (int i = 0; i < nv; i++) {
+    if (v[i][0] == 'r') { nr = atoi(v[i] + 1); if (nr < 1 || nr > 64) { err("r<n>: 1 to 64"); return; } }
+    else if (nwb < 16) wb[nwb++] = (unsigned char)strtol(v[i], 0, 0);
+  }
+  char p[32]; snprintf(p, sizeof p, "/dev/i2c-%d", bus); int f = open(p, O_RDWR | O_CLOEXEC);
+  if (f < 0) { err("%s: %s", p, strerror(errno)); return; }
+  struct i2c_msg m[2] = { { .addr = (uint16_t)addr, .flags = 0, .len = (uint16_t)nwb, .buf = wb }, { .addr = (uint16_t)addr, .flags = I2C_M_RD, .len = (uint16_t)nr, .buf = rb } };
+  struct i2c_rdwr_ioctl_data q = { .msgs = m, .nmsgs = nr ? 2 : 1 };
+  if (nwb == 0) { q.msgs = m + 1; q.nmsgs = 1; }
+  if (ioctl(f, I2C_RDWR, &q) < 0) { int e = errno; close(f); err("bus %d, 0x%02x: %s", bus, addr, strerror(e)); return; }
+  close(f);
+  if (nr) { char o[200]; int k = 0; for (int i = 0; i < nr; i++) k += snprintf(o + k, sizeof o - k, "%02x ", rb[i]); rowf("%s", o); ok("read %d", nr); } else ok("written %d", nwb);
+}
 static void cmdRun(char **argv, int secs) {
   int pp[2]; if (pipe2(pp, O_CLOEXEC)) { err("pipe: %s", strerror(errno)); return; }
   pid_t c = fork();
@@ -375,9 +403,17 @@ static void command(char *ln) {
   else if (!strcmp(c, "poke")) { if (nw < 3) err("poke <addr> <value>"); else cmdMem(strtoul(v[1], 0, 0), 1, 1, (uint32_t)strtoul(v[2], 0, 0)); }
   else if (!strcmp(c, "i2c")) { if (nw < 4) err("i2c <bus> <addr> <reg> [value]"); else cmdI2c((int)n1, (int)strtol(v[2], 0, 0), (int)strtol(v[3], 0, 0), nw > 4 ? (int)strtol(v[4], 0, 0) : -1, 0); }
   else if (!strcmp(c, "i2cscan")) cmdI2c((int)n1, 0, 0, -1, 1);
-  else if (!strcmp(c, "run")) cmdRun(v + 1, 60);
+  else if (!strcmp(c, "i2cx")) { if (nw < 4) err("i2cx <bus> <addr> <byte>... [rN]"); else cmdI2cx((int)n1, (int)strtol(v[2], 0, 0), v + 3, nw - 3); }
+  else if (!strcmp(c, "run")) { int w = !strncmp(v[1], "/tmp/nandio", 11) || !strncmp(v[1], "/tmp/kload", 10); if (w) takeStart(); cmdRun(v + 1, 60); if (w) takeEnd(); }      // the flash being written
   else if (!strcmp(c, "exec")) cmdExec(v + 1);
   else if (!strcmp(c, "screen")) cmdScreen();
+  else if (!strcmp(c, "light")) {      // the front light by hand (10 Dec): no word lists the looks, a number holds one, auto gives it back
+    if (nw < 2) { for (int i = 0; i < L_N; i++) rowf("%d  %s: %s", i, LIGHT_NAME[i], LIGHT_LOOK[i]); ok("light <number>, or light auto"); }
+    else if (!strcmp(v[1], "auto")) { light_hold(-1); os_input(5, 0, 0, 0, 0); ok("the light is the phone's again"); }
+    else if (v[1][0] < '0' || v[1][0] > '9' || n1 >= L_N) err("light 0 to %d, or auto", L_N - 1);
+    else { light_hold((int)n1); os_input(5, 0, 0, 0, 0); ok("%s: %s, for ten minutes or until light auto", LIGHT_NAME[n1], LIGHT_LOOK[n1]); }
+  }
+  else if (!strcmp(c, "train")) { os_input(3, 0, 0, 0, 0); ok("touch training started: its log is /tmp/touch-train.log"); }
   else if (!strcmp(c, "key")) {
     int k = os_key(v[1]); const char *how = nw > 2 ? v[2] : "press";
     if (k < 0) err("no key %s: search back start power volup voldown half camera", v[1]);

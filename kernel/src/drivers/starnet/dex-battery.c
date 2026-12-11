@@ -48,6 +48,10 @@
  *
  * Both are taken only with `starnet,ps-hold-pin` in the node (the Mozart's tree: 25), and run ahead of the Leo
  * kernel's (priority SYS_OFF_PRIO_HIGH). Interrupts are off by then, so the link is asked here without sleeping.
+ *
+ * 9 Dec: NOT the motor. A motor over DEX (command 0x17 with a value, 0x18 off, from OEM_Misc.dll's "Turn on Vibrator
+ * Motor(%d)") was tried and RESTARTED THE PHONE a few seconds after Starnet OS started (SOS 5.0), so it is gone. The
+ * Mozart's real motor is GPIO 112, driven by AllLEDMgr.dll through the GIO1: driver (handset-power.md), in the tree.
  */
 #include <linux/delay.h>
 #include <linux/io.h>
@@ -101,7 +105,7 @@ struct dexbatt {
 	unsigned int asked, answered;
 };
 
-static int dex_cmd(struct dexbatt *b, u32 cmd)
+static int dex_cmd_data(struct dexbatt *b, u32 cmd, u32 data)
 {
 	u32 serial, status;
 	int i;
@@ -114,7 +118,7 @@ static int dex_cmd(struct dexbatt *b, u32 cmd)
 	}
 	serial = readl(b->dex + DEX_SERIAL) + 1;
 	writel(cmd, b->dex + DEX_COMMAND);
-	writel(0, b->dex + DEX_DATA);
+	writel(data, b->dex + DEX_DATA);
 	writel(serial, b->dex + DEX_SERIAL);
 	wmb();
 	writel(1, b->ring);
@@ -127,6 +131,11 @@ static int dex_cmd(struct dexbatt *b, u32 cmd)
 	writel(0, b->dex + DEX_STATUS);			/* as Windows leaves them */
 	writel(0, b->dex + DEX_DATA_RESULT);
 	return status & DEX_FAILED ? -EIO : 0;
+}
+
+static int dex_cmd(struct dexbatt *b, u32 cmd)
+{
+	return dex_cmd_data(b, cmd, 0);
 }
 
 /* The same, for the switch off: interrupts are off and nothing may sleep, and a battery read cut short where its task

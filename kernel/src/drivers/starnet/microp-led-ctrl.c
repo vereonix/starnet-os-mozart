@@ -7,16 +7,24 @@
  * 2 amber, 3 green slow, 4 green fast, 5 amber fast (marc1706's HD2 leds-microp.c; 1 and 2 also HtcLeoPkg's
  * MicroPDxe). The Nexus One's chip takes another command (0x53, htc-top-led.c), hence this driver.
  * Two lights for Linux, microp:green and microp:amber, which Starnet OS's light.c looks for by name; the timer
- * trigger's blinking is handed to the chip, so the light blinks with the processor asleep. Green wins when both
- * are asked for, as the chip can show only one.
+ * trigger's blinking is handed to the chip, so the light blinks with the processor asleep. On the HD2 green wins
+ * when both are asked for, as its chip can show only one; the Mozart's shows both, as solid yellow.
  *
- * Not proved on the Mozart: that its chip is at the HD2's address and takes this command.
+ * 10 Dec: the Mozart's own command, read from its ROM (AllLedMgr.dll, SetLEDBehaviorCommand at 0xee255394), is 0x53
+ * with seven bytes {3, green look, green off timer high, low, amber look, amber off timer high, low}, to the same chip
+ * (0xCC there, 0x66 here): the Nexus One's LED_MODE format. A timer of 0xffff stays until told otherwise. Windows uses
+ * green looks 1 (steady), 2 and 3, amber 1 (steady), 2, 4 and 5. A tree says "starnet,microp-led-mode" for this chip.
+ *
+ * Seen on the phone 10 Dec (Vereonix's film, docs/handset/photos/2026-12-10-01): green 1 steady, 2 and 3 alike, a 0.1 s
+ * blip every 2 s; amber (it films red) 1 steady, 2 and 4 that same blip, 5 one second on, one off. So the chip has no
+ * fast beat: a fast blink is refused here, and the LED core then blinks it itself.
  *
  * 6 Dec: the Mozart's MicroP refused it at the third start on the phone (an I2C bus error, -5, at every ask, and the
  * LED core said so again at every change). Now three refusals in a row and the driver says so once and asks no more,
  * telling the LED core all is well, so the kernel's log keeps room for what matters. The Mozart's own light command is
  * still to be read from its ROM (AllLedMgr, OEM_Misc).
  */
+#include <linux/delay.h>
 #include <linux/i2c.h>
 #include <linux/leds.h>
 #include <linux/microp.h>
@@ -26,8 +34,14 @@
 
 enum { OFF, ON, SLOW, FAST };
 
+/* the 0x53 chip's look used for the LED core's slow beat; writable */
+static uint green_slow = 2, amber_slow = 2;
+module_param(green_slow, uint, 0644);
+module_param(amber_slow, uint, 0644);
+
 struct mled {
 	struct i2c_client *client;
+	bool mode;	/* takes 0x53 (the Mozart), not 0x51 (the HD2) */
 	struct led_classdev green, amber;
 	struct mutex lock;
 	u8 g, a;
@@ -39,13 +53,31 @@ struct mled {
 static int mled_send(struct mled *m)
 {
 	static const u8 green[] = { 0, 1, 3, 4 }, amber[] = { 0, 2, 5, 5 };
-	u8 buf[3] = { MICROP_I2C_WCMD_LED_CTRL, 0, m->g ? green[m->g] : amber[m->a] };
-	int r;
+	u8 buf[8] = { MICROP_I2C_WCMD_LED_CTRL, 0, m->g ? green[m->g] : amber[m->a] };
+	int r, len = 3;
 
 	if (m->refused >= GIVE_UP)
 		return 0;
-	r = i2c_master_send(m->client, buf, sizeof(buf));
-	r = r == sizeof(buf) ? 0 : r < 0 ? r : -EIO;
+	if (m->mode) {
+		const uint gl[] = { 0, 1, green_slow }, al[] = { 0, 1, amber_slow };   /* never FAST: see green_blink */
+		u8 g = gl[m->g], a = al[m->a];	/* both together mix to yellow (seen 10 Dec) */
+
+		buf[0] = MICROP_I2C_WCMD_LED_MODE;
+		buf[1] = 3;	/* both lamps in one write, as Windows does */
+		buf[2] = g;
+		buf[3] = buf[4] = g ? 0xff : 0;
+		buf[5] = a;
+		buf[6] = buf[7] = a ? 0xff : 0;
+		len = 8;
+	}
+	/* the bus is shared and a message now and then comes back with an error (11 Dec, on the phone): tried again */
+	for (int try = 0; try < 3; try++) {
+		r = i2c_master_send(m->client, buf, len);
+		r = r == len ? 0 : r < 0 ? r : -EIO;
+		if (!r)
+			break;
+		usleep_range(3000, 6000);
+	}
 	if (!r) {
 		m->refused = 0;
 		return 0;
@@ -53,7 +85,7 @@ static int mled_send(struct mled *m)
 	if (++m->refused < GIVE_UP)
 		return r;
 	dev_warn(&m->client->dev, "the MicroP refused the light command 0x%02x %d times in a row (%d): no more is asked of it\n",
-		 MICROP_I2C_WCMD_LED_CTRL, GIVE_UP, r);
+		 buf[0], GIVE_UP, r);
 	return 0;
 }
 
@@ -82,14 +114,19 @@ static int amber_set(struct led_classdev *c, enum led_brightness b)
 	return mled_set(m, &m->a, b ? ON : OFF);
 }
 
-/* the chip has two beats for green and one for amber: a long period is the slow one */
+/*
+ * A long period is the slow beat, handed to the chip. The HD2's has a fast one too; the Mozart's has none, so there the
+ * fast beat is refused and the LED core's own timer blinks the light through brightness_set.
+ */
 static int green_blink(struct led_classdev *c, unsigned long *on, unsigned long *off)
 {
 	struct mled *m = container_of(c, struct mled, green);
 
 	if (!*on && !*off)
 		*on = *off = 500;
-	return mled_set(m, &m->g, *on + *off >= 1000 ? SLOW : FAST);
+	if (*on + *off >= 1000)
+		return mled_set(m, &m->g, SLOW);
+	return m->mode ? -EINVAL : mled_set(m, &m->g, FAST);
 }
 
 static int amber_blink(struct led_classdev *c, unsigned long *on, unsigned long *off)
@@ -98,6 +135,8 @@ static int amber_blink(struct led_classdev *c, unsigned long *on, unsigned long 
 
 	if (!*on && !*off)
 		*on = *off = 150;
+	if (m->mode)
+		return *on + *off >= 1000 ? mled_set(m, &m->a, SLOW) : -EINVAL;
 	return mled_set(m, &m->a, FAST);
 }
 
@@ -111,6 +150,7 @@ static int mled_probe(struct i2c_client *client)
 	if (!m)
 		return -ENOMEM;
 	m->client = client;
+	m->mode = of_device_is_compatible(dev->of_node, "starnet,microp-led-mode");
 	mutex_init(&m->lock);
 
 	m->green.name = "microp:green";
@@ -136,6 +176,7 @@ static int mled_probe(struct i2c_client *client)
 
 static const struct of_device_id mled_of_match[] = {
 	{ .compatible = "starnet,microp-led-ctrl" },
+	{ .compatible = "starnet,microp-led-mode" },
 	{ }
 };
 MODULE_DEVICE_TABLE(of, mled_of_match);

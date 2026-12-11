@@ -50,7 +50,7 @@ export function build() {
   if (r.stderr) console.log(r.stderr.trim());
   if (r.status) throw new Error('the compiler said no');
   };
-  compile(init, '../os/os.c', '../os/wifi.c', '../os/sound.c', '../os/light.c', '../os/cable.c'); compile(path.join(OUT, 'air'), 'air.c');
+  compile(init, '../os/os.c', '../os/wifi.c', '../os/sound.c', '../os/light.c', '../os/cable.c', '../os/backlight.c', '../os/codec.c'); compile(path.join(OUT, 'air'), 'air.c');
   const mods = modules('alpine-kernel', WANT), dir = (name) => ({ name, mode: 0o40755 });
   // the cable over WiFi's key (6 Dec, os/cable.c): a test key of the sandbox's own, made once, never the phone's
   // (kbuild\secret\cable.key); phone.mjs --key names it for a test

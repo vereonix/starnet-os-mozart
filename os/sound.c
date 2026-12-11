@@ -10,10 +10,12 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 #include <sys/ioctl.h>
 #include <sound/asound.h>
 #include "sound.h"
+#include "codec.h"
 
 const char *SOUND_NAME[S_N] = { "KEY", "VOLUME", "SENT", "ODIN ANSWERED", "ALERT", "BATTERY LOW", "SOMETHING WRONG", "HELLO" };
 struct note { short hz, ms; };         // hz 0 is a rest, ms 0 the end
@@ -30,6 +32,7 @@ static int vol = 6, queue[VOICES], queued, wantMic, micStop, mic = MIC_NONE, lev
 static int16_t rec[RECMAX]; static int recN;
 static int16_t pcm[PERIOD * 2];
 static char outDev[32], inDev[32];
+static int tones;                      // 1 on the Mozart: no sound card, the chip makes the notes itself (codec.c)
 
 // ---- the sound card ------------------------------------------------------------------------
 static struct snd_mask *mask(struct snd_pcm_hw_params *p, int n) { return &p->masks[n - SNDRV_PCM_HW_PARAM_FIRST_MASK]; }
@@ -126,12 +129,30 @@ static void listen_(void) {
   if (go) { play(1); pthread_mutex_lock(&sm); mic = MIC_OFF; pthread_mutex_unlock(&sm); dprintf(2, "MIC PLAYED\n"); changed(); }
   memset(rec, 0, sizeof rec); recN = 0;  // nothing that was said is kept
 }
+// On the Mozart a tune is its notes one after another. A key's tick is quieter than the rest. The amplifier and the
+// chip are left on for a while, so the next sound starts at once, then put to sleep.
+static void playTones(void) {
+  for (;;) {
+    pthread_mutex_lock(&sm); int s = -1; if (queued) { s = queue[0]; memmove(queue, queue + 1, --queued * sizeof *queue); } int level_ = vol; pthread_mutex_unlock(&sm);
+    if (s < 0) return;
+    for (const struct note *n = TUNE[s]; level_ && n->ms; n++) {
+      if (!n->hz) usleep(n->ms * 1000);
+      else codec_note(n->hz, n->ms, (10 - level_) * 4 + (s == S_TICK ? 6 : 0));
+    }
+  }
+}
 static void *loop(void *x) {
   (void)x;
   for (;;) {
-    pthread_mutex_lock(&sm); while (!queued && !wantMic) pthread_cond_wait(&sc, &sm);
+    pthread_mutex_lock(&sm);
+    if (tones && !queued) {
+      struct timespec t; clock_gettime(CLOCK_REALTIME, &t); t.tv_sec += 8;
+      while (!queued) if (pthread_cond_timedwait(&sc, &sm, &t) == ETIMEDOUT) break;
+      if (!queued) { pthread_mutex_unlock(&sm); codec_rest(); pthread_mutex_lock(&sm); }
+    }
+    while (!queued && !wantMic) pthread_cond_wait(&sc, &sm);
     int m = wantMic; wantMic = 0; pthread_mutex_unlock(&sm);
-    if (m) listen_(); else play(0);
+    if (m) listen_(); else if (tones) playTones(); else play(0);
   }
   return 0;
 }
@@ -141,11 +162,16 @@ static int find(char *o, char end) {
 }
 void sound_start(void (*f)(void)) {
   changed = f; speaker = find(outDev, 'p'); if (find(inDev, 'c')) mic = MIC_OFF;
-  dprintf(2, "SOUND speaker %s, microphone %s\n", speaker ? "yes" : "no", inDev[0] ? "yes" : "no");
+  if (!speaker && codec_here()) speaker = tones = 1;
+  dprintf(2, "SOUND speaker %s, microphone %s\n", tones ? "yes (the chip's tones)" : speaker ? "yes" : "no", inDev[0] ? "yes" : "no");
   if (!speaker && !inDev[0]) return;
   pthread_attr_t at; pthread_attr_init(&at); pthread_attr_setstacksize(&at, 32768); pthread_t th; pthread_create(&th, &at, loop, 0);
 }
-void sound(int w) { pthread_mutex_lock(&sm); if (speaker && vol && mic != MIC_ON && queued < VOICES) { queue[queued++] = w; if (w != S_TICK) dprintf(2, "SOUND %s\n", SOUND_NAME[w]); pthread_cond_signal(&sc); } pthread_mutex_unlock(&sm); }
+// TAP SOUNDS (11 Dec): only what answers a touch or a key is held back. Alerts, and any playing of audio files to come, are not.
+static int keysOn;
+void sound_keys(int on) { pthread_mutex_lock(&sm); keysOn = on; pthread_mutex_unlock(&sm); }
+void sound_try(int w) { pthread_mutex_lock(&sm); if (speaker && vol && mic != MIC_ON && queued < VOICES) { queue[queued++] = w; if (w != S_TICK) dprintf(2, "SOUND %s\n", SOUND_NAME[w]); pthread_cond_signal(&sc); } pthread_mutex_unlock(&sm); }
+void sound(int w) { pthread_mutex_lock(&sm); int quiet = !keysOn && (w == S_TICK || w == S_VOL || w == S_SENT); pthread_mutex_unlock(&sm); if (!quiet) sound_try(w); }
 void sound_volume(int n) { pthread_mutex_lock(&sm); vol = n < 0 ? 0 : n > 10 ? 10 : n; pthread_mutex_unlock(&sm); }
 int sound_here(void) { return speaker; }
 int mic_on(void) { pthread_mutex_lock(&sm); int ok = mic == MIC_OFF || mic == MIC_FAILED; if (ok) { micStop = 0; wantMic = 1; pthread_cond_signal(&sc); } pthread_mutex_unlock(&sm); return ok; }

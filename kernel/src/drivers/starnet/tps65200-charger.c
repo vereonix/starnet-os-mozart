@@ -29,7 +29,8 @@
  * 4.06 V only; and after 8 hours of charging without a stop we rest it for half an hour (Windows stops at 8 hours).
  *
  * The chip has no bit that says a cable is in. We ask it to charge; with no cable it says "bad adaptor" and goes
- * back to off, and we ask again at the next look. So a cable put in is noticed within 30 s.
+ * back to off, and we ask again. So since 11 Dec a quick look asks every half second, and a cable put in or pulled
+ * out is noticed within about a second; temperature, limits and faults are still looked at every 30 s.
  *
  * Not proved on the phone: any of it. Tested against a stand-in for the chip in qemu-hd2.
  */
@@ -68,7 +69,9 @@
 #define INT2_TIMEOUT	0x04
 #define INT2_FAULTS	0xa4		/* reverse current, battery over voltage, watchdog; not 0x40, "bad adaptor" */
 
-#define LOOK_MS		30000
+#define LOOK_MS		30000		/* the full look: temperature, limits, faults */
+#define CABLE_MS	500		/* the quick look for a cable put in or pulled out (Vereonix, 11 Dec: "near instant") */
+#define SETTLE_MS	300		/* the chip takes a moment to judge a cable */
 #define LONGEST_CHARGE	(8 * 3600 * HZ)
 #define REST		(30 * 60 * HZ)
 #define TOO_HOT		550		/* tenths of a degree */
@@ -85,7 +88,7 @@ struct tps {
 	int health;
 	bool online;
 	u32 voreg_uv, said_uv;
-	unsigned long charging_since, rest_until;
+	unsigned long charging_since, rest_until, next_look;
 	bool was_charging, resting;
 	u8 seen1, seen2, seen3;
 };
@@ -161,7 +164,7 @@ static void tps_look(struct tps *t)
 
 	if (want && (control & CONTROL_CH_EN) != CONTROL_CH_EN) {
 		tps_write(t, R_CONTROL, control | CONTROL_CH_EN | CONTROL_SMON);
-		msleep(300);				/* the chip takes a moment to judge the cable */
+		msleep(SETTLE_MS);
 	} else if (!want && (control & CONTROL_CH_EN)) {
 		tps_write(t, R_CONTROL, control & ~CONTROL_CH_EN);
 		tps_write(t, R_CONFIG_A, tps_read(t, R_CONFIG_A) & ~CONFIG_A_LMTSEL);
@@ -214,12 +217,49 @@ static void tps_look(struct tps *t)
 	}
 }
 
+/*
+ * Has a cable gone in or out since the last full look? The chip alone is asked (a read or two, and with no cable the
+ * same asking to charge as the full look does): nothing of the battery's, so the radio side is left in peace.
+ * Not while we hold the charger off (too hot or cold, resting): the full look has that.
+ */
+static bool tps_cable_moved(struct tps *t)
+{
+	int control, st = -1;
+	bool moved = false;
+
+	mutex_lock(&t->lock);
+	if (t->status == POWER_SUPPLY_STATUS_NOT_CHARGING || t->status == POWER_SUPPLY_STATUS_UNKNOWN)
+		goto out;
+	control = tps_read(t, R_CONTROL);
+	if (control < 0)
+		goto out;
+	if (!t->online) {
+		if (tps_write(t, R_CONTROL, control | CONTROL_CH_EN | CONTROL_SMON))
+			goto out;
+		msleep(SETTLE_MS);
+		st = tps_read(t, R_STATUS_A);
+	} else {
+		st = tps_read(t, R_STATUS_A);
+	}
+	if (st < 0)
+		goto out;
+	st = (st >> 2) & 7;
+	/* charging or full means a cable; with none the chip says neither, and has switched CH_EN off */
+	moved = t->online ? (st == 0 || (control & CONTROL_CH_EN) != CONTROL_CH_EN) : st != 0;
+out:
+	mutex_unlock(&t->lock);
+	return moved;
+}
+
 static void tps_work(struct work_struct *w)
 {
 	struct tps *t = container_of(to_delayed_work(w), struct tps, work);
 
-	tps_look(t);
-	schedule_delayed_work(&t->work, msecs_to_jiffies(LOOK_MS));
+	if (time_after_eq(jiffies, t->next_look) || tps_cable_moved(t)) {
+		tps_look(t);
+		t->next_look = jiffies + msecs_to_jiffies(LOOK_MS);
+	}
+	schedule_delayed_work(&t->work, msecs_to_jiffies(CABLE_MS));
 }
 
 static int tps_get(struct power_supply *psy, enum power_supply_property p, union power_supply_propval *val)
@@ -257,6 +297,7 @@ static int tps_set(struct power_supply *psy, enum power_supply_property p, const
 	if (p != POWER_SUPPLY_PROP_INPUT_CURRENT_LIMIT)
 		return -EINVAL;
 	t->limit_ua = val->intval <= 100000 ? 100000 : val->intval <= 500000 ? 500000 : 975000;
+	t->next_look = jiffies;
 	mod_delayed_work(system_wq, &t->work, 0);
 	return 0;
 }
@@ -336,6 +377,7 @@ static int tps_probe(struct i2c_client *client)
 	if (r)
 		return r;
 	/* the first look a second on, so the battery's own driver is there to say how warm it is */
+	t->next_look = jiffies;
 	schedule_delayed_work(&t->work, HZ);
 	return 0;
 }

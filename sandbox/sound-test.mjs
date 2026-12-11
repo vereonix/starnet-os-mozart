@@ -52,6 +52,9 @@ const LOOKS = {
   off: w => w.red + w.green === 0, red: w => w.redShare > .97 && !w.green, green: w => w.greenShare > .97 && !w.red,
   redFast: w => w.redOn >= 2.4 * w.ms / 1000 && !w.green, greenFast: w => w.greenOn >= 2.4 * w.ms / 1000 && !w.red,
   greenSlow: w => Math.abs(w.greenOn - w.ms / 2000) < 1.2 && w.greenShare < .35 && w.greenShare > .05 && !w.red,
+  yellow: w => w.redShare > .8 && w.greenShare > .8,
+  flicker: w => w.redShare > .9 && w.greenOn > w.ms / 400 && w.greenShare > .2 && w.greenShare < .8,
+  alert: w => w.greenShare > .9 && w.redShare > .25 && w.redShare < .75,
   turns: w => w.redOn >= w.ms / 1000 - 1.5 && w.greenOn >= w.ms / 1000 - 1.5 && w.redShare > .25 && w.greenShare > .25 && w.both === 0 };
 const look = async (n, l, ms = 4000) => { const w = await watch(ms); check(n, LOOKS[l](w), JSON.stringify(w)); };
 const settings = path.join(OUT, 'settings-' + PORT + '.img'); for (const f of [settings, OUTF]) fs.rmSync(f, { force: true });
@@ -82,20 +85,20 @@ try {
   await press('power'); await tap(240, 650); await soundPage(); mark(); await tap(240, 530); await said(/^MIC ON/); await press('back'); check('leaving the page shuts it too', await said(/^MIC OFF/, 1500));
   // the light's looks
   await sleep(600); await soundPage(); mark(); await tap(240, 636); check('THE LIGHT opens', await said(/^PAGE 11/));
-  for (const [i, l] of [[1, 'green'], [2, 'red'], [3, 'greenFast'], [4, 'greenSlow'], [5, 'turns'], [6, 'redFast']]) { await tap(240, 66 + (i - 1) * 104 + 40); await sleep(700); if (i === 5) await pic('s5-light'); await look('the light, look ' + i + ': ' + l, l, l === 'greenSlow' ? 6500 : 4000); }
+  for (const [i, l] of [[1, 'green'], [2, 'yellow'], [3, 'red'], [4, 'greenFast'], [5, 'greenSlow'], [6, 'alert'], [7, 'redFast']]) { await tap(240, 66 + (i - 1) * 104 + 40); await sleep(700); if (i === 5) await pic('s5-light'); await look('the light, look ' + i + ': ' + l, l, l === 'greenSlow' ? 6500 : 4000); }
   await sleep(9000); await look('a try ends by itself', 'off', 1500);
   // battery
   mark(); await post('/air', { c: 'b' }); check('battery low is noticed and sounded', await said(/^BATTERY LOW 9/, 8000)); await sleep(500); await look('RED, STEADY: low', 'red'); await press('power'); await look('and with the screen off', 'red'); await press('power'); await pic('s6-low');
-  await post('/air', { c: 'p' }); await sleep(6500); await look('RED, STEADY: charging', 'red', 2500); await pic('s7-charging'); await post('/air', { c: 'q' }); await sleep(6500); await look('GREEN, STEADY: full', 'green', 2500); await pic('s7-full'); await post('/air', { c: 'n' }); await sleep(6500); await look('off again on battery', 'off', 1500);
+  await post('/air', { c: 'p' }); await sleep(6500); await look('no light while charging above 25%', 'off', 2500); await pic('s7-charging'); await post('/air', { c: 'q' }); await sleep(6500); await look('GREEN, STEADY: full', 'green', 2500); await pic('s7-full'); await post('/air', { c: 'n' }); await sleep(6500); await look('off again on battery', 'off', 1500);
   // Odin and the alerts, over the WiFi
   await tap(240, 650); await sleep(300); await shade(); await tap(350, 290); for (let i = 0; i < 80 && row() < 0; i++) await sleep(250); await sleep(4000);
   mark(); await tap(240, row()); await said(/^PAGE 9/); await type('starnet123'); await tap(420, 767); check('joined', await said(/^WIFI 5 /, 25000)); await said(/^LINK up/, 10000); await sleep(1500);
   await press('search'); await type('hello'); mark(); const at3 = size(); await tap(420, 767); check('the message goes', await said(/^SOUND SENT/, 8000)); await press('start'); await look('GREEN, FAST while Odin thinks', 'greenFast', 1800);
   check('his answer is noticed away from his page', await said(/^REPLY 1/, 12000)); h = await hears(at3, [660, 990, 784, 1047, 1319, 1500], h => hasRun(h.notes, [784, 1047, 1319])); check('and heard', hasRun(h.notes, [784, 1047, 1319]), JSON.stringify(h.notes)); await look('GREEN, SLOW: Odin answered', 'greenSlow', 6500); await pic('s8-answered'); await press('search'); await sleep(500); await look('reading it puts the light out', 'off', 1500);
   await tap(240, 750); await type('again'); await tap(420, 767); await sleep(800); mark(); await press('power'); check('with the screen off his answer still comes', await said(/^REPLY 1/, 20000)); await look('GREEN, SLOW, screen off', 'greenSlow', 6500); await press('power'); await pic('s9-lock'); await press('search'); await sleep(400); await look('and SEARCH puts it out', 'off', 1500);
-  mark(); await press('start'); await post('/alert', { text: 'Penny: 1 new mail needs you soon. A made up alert, long enough to need more than one line.' }); check('an alert is noticed', await said(/^ALERT 101/, 12000) && await said(/^SOUND ALERT/, 500)); await look('RED THEN GREEN', 'turns', 5000); await pic('s10-alert');
+  mark(); await press('start'); await post('/alert', { text: 'Penny: 1 new mail needs you soon. A made up alert, long enough to need more than one line.' }); check('an alert is noticed', await said(/^ALERT 101/, 12000) && await said(/^SOUND ALERT/, 500)); await look('an alert: YELLOW/GREEN', 'alert', 5000); await pic('s10-alert');
   await swipe(1); await sleep(700); await pic('s11-alerts'); await look('looking at it puts the light out', 'off', 1500); await press('start');
-  mark(); await press('power'); await sleep(1500); await post('/alert', { text: 'A second made up alert' }); check('screen off: noticed within a minute or so', await said(/^ALERT 102/, 80000)); await look('RED THEN GREEN, screen off', 'turns', 5000);
+  mark(); await press('power'); await sleep(1500); await post('/alert', { text: 'A second made up alert' }); check('screen off: noticed within a minute or so', await said(/^ALERT 102/, 80000)); await look('an alert, screen off', 'alert', 5000);
   mark(); await press('power'); await sleep(300); await pic('s12-lock-alert'); await tap(240, 650); await post('/key', { k: 'power', down: true }); await sleep(2300); await post('/key', { k: 'power', down: false }); await said(/^PAGE 7/); await tap(240, 410); await said(/^READY/, 30000);
   check('restarted, the one he has not looked at is still new', await said(/^ALERT 102/, 60000)); check('and the one he has is not', !lines.slice(from).some(l => /ALERT 101/.test(l))); check('its volume was kept', fs.readFileSync(settings).readInt32LE(512 + 12) === 6, fs.readFileSync(settings).readInt32LE(512 + 12));
   await tap(240, 650); await swipe(1); await sleep(800); await press('start'); await soundPage(); mark(); await tap(240, 730); check('ALERTS WHILE OFF: NO', await said(/^OFFCHECK 0/)); await pic('s13-no'); await press('power'); await sleep(8000); const q0 = (await get('/state')).standAsks; mark(); await post('/alert', { text: 'A third' }); await sleep(70000);

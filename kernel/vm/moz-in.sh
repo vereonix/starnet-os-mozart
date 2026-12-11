@@ -76,7 +76,7 @@ n 'battery over DEX: 38[0-9][0-9] mV, -1[0-9][0-9] mA, 25.0 C, 7[2-6]%' >/dev/nu
 [ "$(m 'htcleo-dex: .* refused')" = 0 ]; check "the radio side refused nothing" $?
 n '^LIGHT yes, BATTERY 7[2-6]' >/dev/null; check "Starnet OS reads the battery: 75%" $?
 upto '^POWER 7[2-6] BATTERY' 70 0; check "with no cable: on the battery, not charging" $?
-n 'charger: no cable' >/dev/null; check "the charger driver says no cable" $?
+upto 'charger: no cable' 20 0; check "the charger driver says no cable" $?
 m 'reg 0x00 = 0x2b' >/dev/null; check "it asked the chip to charge all the same (CONTROL 0x2B), which is how a cable is noticed" $?
 
 # WiFi on the Mozart's pins

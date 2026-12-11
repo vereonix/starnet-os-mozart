@@ -54,7 +54,7 @@ try {
   await give(K.FULL, 0, A.COMPUTERS); check('taking the last way to wake it is refused', await said(/^KEYMAP refused$/)); await sleep(300); await pic('k4-refused');
   check('and it is not taken', await quiet(/^KEYMAP CAMERA FULL/, 300)); await press('back');
   // kept over a restart
-  await shade(); mark(); await tap(350, 470); await said(/^PAGE 7$/); mark(); await tap(240, 410);
+  await shade(); mark(); await tap(350, 470); await said(/^PAGE 7$/); mark(); await tap(240, 285);
   check('restarted, the buttons keep their jobs', await said(/^STARNET OS starting/, 30000) && await said(/^KEYMAP p=5,6,0,9,1,3,2,4 h=0,0,0,0,0,0,0,0$/, 5000), lines.slice(from).find(l => /^KEYMAP/.test(l)));
   await said(/^READY/, 60000); await sleep(1500);
   mark(); await press('power'); check('POWER, given nothing, does nothing', await quiet(/^SCREEN /, 1500));

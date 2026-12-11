@@ -57,7 +57,7 @@
 
 	/* the light: the HD2 family's one command (drivers/starnet/microp-led-ctrl.c), not the Nexus One's */
 	microp@66 {
-		led@1 {
+		light: led@1 {
 			compatible = "starnet,microp-led-ctrl";
 		};
 

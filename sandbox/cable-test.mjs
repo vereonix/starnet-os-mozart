@@ -100,7 +100,7 @@ try {
   r = await c.cmd('tap 240 650'); check('tap on the lock screen opens it', r.ok && await waitPage(c, /^page HOME/) === true);
   r = await c.cmd('key camera'); check('key camera: the computers, as its job says', r.ok && await waitPage(c, /^page NODES/) === true);
   r = await c.cmd('key back'); check('key back: home again', r.ok && await waitPage(c, /^page HOME/) === true);
-  r = await c.cmd('swipe 400 500 80 500'); check('swipe: sideways to what needs him', r.ok && await waitPage(c, /home page NEEDS/) === true);
+  r = await c.cmd('swipe 400 500 80 500'); check('swipe: sideways to TASKS', r.ok && await waitPage(c, /home page TASKS/) === true);
   r = await c.cmd('key search'); check('key search: Odin', r.ok && await waitPage(c, /^page ODIN/) === true);
   r = await c.cmd('key start'); await waitPage(c, /^page HOME/);
   r = await c.cmd('key nosuch'); check('a key it does not know: refused', !r.ok);

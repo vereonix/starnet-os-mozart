@@ -9,6 +9,12 @@
 //   node cable/phone.mjs push <file> <on phone>  a file onto the phone; pull <on phone> <file> the other way
 //   node cable/phone.mjs update [init]           the newest build of Starnet OS put on the phone and run at once
 //                                                        (until its next start: a lasting one is a new NBH)
+//   node cable/phone.mjs boot [check] [image]    a whole new kernel (kbuild\out\starnet-mozart.bin) started on the
+//                                                        phone, nothing flashed (kload.c); "check" only checks it would
+//                                                        work. Until the phone is switched off
+//   node cable/phone.mjs flash <image> [untried] a kernel written into the phone's flash (NK) for good (nandio.c):
+//                                                        only the one it runs now, unless "untried"; needs the NBH whose
+//                                                        table ends at NK flashed once (9 Dec). USB or --wifi alike
 //   node cable/phone.mjs report [folder]         everything worth reading at once, into a folder on the build PC
 //   node cable/phone.mjs wait [seconds]          until the phone answers
 //   node cable/phone.mjs console                 the kernel's own console (the USB line's first port), as it prints
@@ -212,21 +218,132 @@ export async function push(c, data, remote, onProgress) {
   for (;;) { const x = await c.line(60000); if (x.startsWith('= OK')) return x.slice(4).trim(); if (x.startsWith('= ERR')) throw new Error(x.slice(5).trim()); }
 }
 const buildOf = rows => { const m = /^build (\d+) bytes, sum ([0-9a-f]{8})/m.exec(rows.join('\n')); return m ? { size: Number(m[1]), sum: m[2] } : null; };
+// The version list (8 Dec; Vereonix: "we need a versioning name/number system, i can see change on the phone, but i've no idea what
+// version this is"): kernel/versions.json, where kbuild.mjs keeps each kernel's number, SOS <n>.0 once flashed. A test
+// update puts on is the next SOS <n>.<t> over the image the phone runs (0 for one from before the numbers), kept there under
+// tests once it runs. The sandbox's image (SANDBOX) gives no number, so tests of the sandbox leave the list alone.
+const VERSIONS = new URL('../kernel/versions.json', import.meta.url);
+const readVersions = () => { const v = JSON.parse(fs.readFileSync(VERSIONS, 'utf8')); if (!Array.isArray(v.versions)) throw new Error('versions.json has no list'); return v; };
 // The newest Starnet OS onto the phone, run at once in place of the one running. Until the phone's next start.
 export async function update(c, file, say = console.log) {
   const data = fs.readFileSync(file), want = { size: data.length, sum: hex8(fnv(data)) };
-  const was = buildOf((await c.cmd('hello')).rows);
+  const h0 = (await c.cmd('hello')).rows, was = buildOf(h0);
   if (was && was.size === want.size && was.sum === want.sum) { say('the phone already runs this build (' + want.size + ' bytes, sum ' + want.sum + ')'); return c; }
-  say('sending ' + path.basename(file) + ', ' + data.length + ' bytes...'); const t0 = Date.now();
+  // which image the phone runs: hello's "release <name>," (none, or no version row at all: an image from before the numbers)
+  const vrow = h0.find(l => l.startsWith('version ')), rel = vrow ? (/release ([^,]+),/.exec(vrow) || [])[1] : 'none';
+  const over = !rel || rel === 'none' ? 0 : /^\d+$/.test(rel) ? Number(rel) : null; let t = null;
+  if (over !== null) try { t = (readVersions().tests || []).filter(x => x.over === over).reduce((m, x) => Math.max(m, x.t | 0), 0) + 1; } catch (e) { say('no test number (' + e.message + ')'); }
+  say('sending ' + path.basename(file) + ', ' + data.length + ' bytes' + (t ? ', to be SOS ' + over + '.' + t + ' TEST' : '') + '...'); const t0 = Date.now();
   await push(c, data, '/tmp/init-new'); say('sent in ' + ((Date.now() - t0) / 1000).toFixed(1) + ' s, checked');
+  // when it was added, by this PC's clock (the phone has none it can trust), and its number: one line, as the cable's
+  // write takes one; the lock screen shows both in the test colour (8 Dec, os.c versionLook)
+  const d = new Date(), p2 = x => String(x).padStart(2, '0'), added = d.getFullYear() + '-' + p2(d.getMonth() + 1) + '-' + p2(d.getDate()) + ' ' + p2(d.getHours()) + ':' + p2(d.getMinutes());
+  const st = await c.cmd('write /tmp/init-new.added ' + added + (t ? ' ' + over + '.' + t : '')); if (!st.ok) say('could not stamp it (' + st.end + '): the lock screen will say SOS TEST BUILD alone');
   const r = await c.cmd('exec /tmp/init-new'); if (!r.ok) throw new Error('exec: ' + r.end);
   say('the phone is starting it...'); await sleep(1500);
   const where = c.where; let stray = [];
   for (let i = 0; i < 30; i++) { try { stray = await c.sync(3000); break; } catch (e) { if (c.closed) { c = await open(where.startsWith('wifi ') ? { wifi: where.slice(5), key: c.keyFile } : where.startsWith('127.') ? { port: where.split(':')[1] } : { com: where }, { wait: 60 }); break; } } }
   const bad = stray.find(l => l.startsWith('= ERR exec')); if (bad) throw new Error('the phone could not start it: ' + bad.slice(5));
-  const now = buildOf((await c.cmd('hello')).rows);
+  const hi = (await c.cmd('hello')).rows, now = buildOf(hi);
   if (!now || now.size !== want.size || now.sum !== want.sum) throw new Error('the phone answers, but runs ' + JSON.stringify(now) + ', not ' + JSON.stringify(want));
   say('the phone runs it now: ' + want.size + ' bytes, sum ' + want.sum);
+  if (t) try { const v = readVersions(), m = fs.statSync(file).mtime, built = m.getFullYear() + '-' + p2(m.getMonth() + 1) + '-' + p2(m.getDate()) + ' ' + p2(m.getHours()) + ':' + p2(m.getMinutes());
+    (v.tests ||= []).push({ version: over + '.' + t, over, t, added, built, file: path.basename(file), size: want.size, sum: want.sum });
+    fs.writeFileSync(VERSIONS, JSON.stringify(v, null, 1) + '\n'); say('kept as SOS ' + over + '.' + t + ' in kernel/versions.json'); } catch (e) { say('SOS ' + over + '.' + t + ' could not be kept: ' + e.message); }
+  const ver = hi.find(l => l.startsWith('version ')); if (ver) say('its lock screen says: ' + ver.slice(8).replace(/ \(.*$/, ''));
+  return c;
+}
+// A whole new kernel started on the phone over the cable, nothing flashed (9 Dec; Vereonix: "the main point of the USB and WIFI
+// is so you can push updates to the device, so I never need to use the SD card"). kload.c, built here with Zig as Starnet OS
+// is, and the kernel image (kbuild's starnet-mozart.bin, Starnet's loader in front, as the NBH holds it) go to /tmp; kload
+// checks everything there and, unless only checking, points the kernel's restart at its copier and restarts into the new
+// kernel. Until the phone is switched off: a lasting one is still a flash.
+export function buildKload(say = console.log) { return buildTool('kload', say); }
+// a small static program of handset/cable for the phone (kload, nandio), built with Zig as Starnet OS is, when its .c is newer
+export function buildTool(name, say = console.log) {
+  const src = path.join(here, name + '.c'), out = path.join(TOOLS, 'out', name);
+  if (fs.existsSync(out) && fs.statSync(out).mtimeMs > fs.statSync(src).mtimeMs) return out;
+  const zigDir = fs.readdirSync(path.join(TOOLS, 'zig'))[0]; say('building ' + name + '...');
+  const r = spawnSync(path.join(TOOLS, 'zig', zigDir, 'zig.exe'), ['cc', '-target', 'arm-linux-musleabihf', '-mcpu=cortex_a8', '-Os', '-static', '-s', '-Wall', '-Wextra', '-o', out, src],
+    { encoding: 'utf8', env: { ...process.env, ZIG_GLOBAL_CACHE_DIR: path.join(TOOLS, 'zig-cache'), ZIG_LOCAL_CACHE_DIR: path.join(TOOLS, 'zig-cache') } });
+  if (r.status !== 0) throw new Error(name + ' would not build:\n' + (r.stderr || r.stdout));
+  if (r.stderr && r.stderr.trim()) say(r.stderr.trim());
+  return out;
+}
+export async function boot(c, image, say = console.log, { go = true } = {}) {
+  const kl = buildKload(say), data = fs.readFileSync(image), kd = fs.readFileSync(kl);
+  say('kernel image ' + image + ': ' + data.length + ' bytes, sha256 ' + crypto.createHash('sha256').update(data).digest('hex').slice(0, 16) + '...');
+  const h0 = (await c.cmd('hello')).rows, k0 = (h0.find(l => l.startsWith('kernel ')) || '').slice(7);
+  say('the phone runs now: ' + k0);
+  say('sending kload (' + kd.length + ' bytes)...'); await push(c, kd, '/tmp/kload');
+  const t0 = Date.now(); say('sending the kernel...'); await push(c, data, '/tmp/kernel.bin', (i, n) => say('  ' + Math.round(100 * i / n) + '%'));
+  say('sent in ' + ((Date.now() - t0) / 1000).toFixed(1) + ' s, its sum checked by the phone');
+  const seen = [], chk = await c.cmd('run /tmp/kload check /tmp/kernel.bin', { row: t => { seen.push(t); say('  ' + t); }, ms: 75000 });
+  if (!chk.ok || chk.end !== 'exit 0' || !seen.some(l => l.startsWith('CHECKED'))) throw new Error('kload check failed (' + chk.end + '): nothing was changed');
+  if (!go) { say('CHECKED, nothing changed. "boot" without "check" starts it.'); return c; }
+  say('starting the new kernel: the cable goes now, and comes back from it');
+  try { await c.cmd('run /tmp/kload go /tmp/kernel.bin', { row: t => say('  ' + t), ms: 60000 }); say('the phone came back from kload without restarting: nothing changed'); return c; }
+  catch (e) { if (!c.closed) throw e; }
+  try { c.close(); } catch {}
+  await sleep(8000); say('waiting for the phone to come back (up to 4 minutes)...');
+  const n = await open({}, { wait: 240 }); const h1 = (await n.cmd('hello')).rows, k1 = (h1.find(l => l.startsWith('kernel ')) || '').slice(7);
+  say('back on ' + n.where + ': kernel ' + k1);
+  const ver = h1.find(l => l.startsWith('version ')); if (ver) say('its lock screen says: ' + ver.slice(8).replace(/ \(.*$/, ''));
+  say(k1 && k1 !== k0 ? 'THE NEW KERNEL RUNS (not flashed: switched off, the phone starts its flashed one again)' : 'the phone answers, but its kernel line is the same as before');
+  return n;
+}
+// A kernel written into the phone's flash for good, over USB or the WiFi alike (9 Dec; Vereonix: "point of wifi/usb is to push
+// changes to the device permanently", then "the latest kernel/OS on the device via USB permanently, and then for temp and
+// permanent updates over WIFI"). Temporary is `boot`; this is permanent. nandio.c does the writing into NK (blocks 360 to
+// 386), which the bootloader opens to Linux only when the partition table ends at NK (the NBH nbh.mjs packs since 9 Dec,
+// flashed once from the card): handset-nand.md. Only the kernel the phone runs now goes in, so a kernel reaches flash only
+// once it has come up on the phone (versions.json's `made` against hello's kernel line); "untried" passes that by. Once
+// started, nandio writes by itself on the phone and a cable pulled or a WiFi drop changes nothing: this reads its log,
+// coming back in if the cable went, until FLASHED or NOT FLASHED. Nothing is restarted: a warm restart of the running
+// phone hangs at the loader's two marks (9 Dec), so the kernel written is the one running, and a switch off and on
+// starts it from flash.
+const MON = { Jan: 1, Feb: 2, Mar: 3, Apr: 4, May: 5, Jun: 6, Jul: 7, Aug: 8, Sep: 9, Oct: 10, Nov: 11, Dec: 12 };
+export const kernelMade = line => { const m = /\w{3} (\w{3}) +(\d+) (\d\d):(\d\d):\d\d \w+ (\d{4})/.exec(line || ''); if (!m || !MON[m[1]]) return null;
+  const p2 = x => String(x).padStart(2, '0'); return m[5] + '-' + p2(MON[m[1]]) + '-' + p2(m[2]) + ' ' + m[3] + ':' + m[4]; };
+export async function flash(c, image, say = console.log, { untried = false } = {}) {
+  const data = fs.readFileSync(image), sha = crypto.createHash('sha256').update(data).digest('hex');
+  if (data.length < 0x2000 || data[3] !== 0xEA || data.subarray(0x40, 0x44).toString('latin1') !== 'ECEC') throw new Error(image + ' is not a kernel image with Starnet\'s loader in front');
+  let v = null, ent = null; try { v = readVersions(); ent = v.versions.find(x => x.mozart === sha) || null; } catch (e) { say('versions.json: ' + e.message); }
+  say('kernel image ' + image + ': ' + data.length + ' bytes, sha256 ' + sha.slice(0, 16) + '...' + (ent ? ', SOS ' + ent.n + '.0, made ' + ent.made : ', not in versions.json'));
+  const h0 = (await c.cmd('hello')).rows, k0 = (h0.find(l => l.startsWith('kernel ')) || '').slice(7), made = kernelMade(k0);
+  say('the phone runs now: ' + k0 + ' (on ' + c.where + ')');
+  if (!untried) {
+    if (!ent) throw new Error('nothing says this image has run on the phone (it is not in kernel/versions.json): start it with boot first, or say untried. Nothing written');
+    if (made !== ent.made) throw new Error('the phone runs a kernel made ' + (made || '?') + ', not this one (made ' + ent.made + '): start it with boot first and flash it once it has worked, or say untried. Nothing written');
+  }
+  const nb = fs.readFileSync(buildTool('nandio', say));
+  say('sending nandio (' + nb.length + ' bytes)...'); await push(c, nb, '/tmp/nandio');
+  const t0 = Date.now(); say('sending the kernel...'); await push(c, data, '/tmp/kernel-nk.bin', (i, n) => say('  ' + Math.round(100 * i / n) + '%'));
+  say('sent in ' + ((Date.now() - t0) / 1000).toFixed(1) + ' s, its sum checked by the phone');
+  const tbl = []; const r0 = await c.cmd('run /tmp/nandio nk', { row: t => { tbl.push(t); say('  ' + t); }, ms: 75000 });
+  if (!r0.ok || r0.end !== 'exit 0') throw new Error('nandio could not read the partition table (' + r0.end + '). Nothing written');
+  const parts = tbl.filter(l => /^\s*\S+\s+type 0x[0-9a-f]+ blocks /.test(l));
+  if (!parts.some(l => /^\s*NK\s+type 0x23 blocks 360 to 386/.test(l))) throw new Error('NK is not at blocks 360 to 386 in this table. Nothing written');
+  if (!/^\s*NK\s/.test(parts[parts.length - 1] || '')) throw new Error('the partition table goes on past NK, so the bootloader has not opened NK to Linux and every write would be refused: this needs the NBH whose table ends at NK, flashed once from the card (handset-nand.md). Nothing written');
+  const st = []; const r1 = await c.cmd('run /tmp/nandio flash /tmp/kernel-nk.bin sure', { row: t => { st.push(t); say('  ' + t); }, ms: 75000 });
+  if (!r1.ok || r1.end !== 'exit 0' || !st.some(l => l.startsWith('STARTED'))) throw new Error('nandio would not start (' + r1.end + '). Nothing written');
+  say('WRITING THE FLASH: nandio goes on by itself on the phone; reading its log');
+  const where = c.where, again = () => open(where.startsWith('wifi ') ? { wifi: where.slice(5), key: c.keyFile } : where.startsWith('127.') ? { port: where.split(':')[1] } : { com: where }, { wait: 120 });
+  let seen = 0, end = null;
+  for (const until = Date.now() + 300000; !end && Date.now() < until;) {
+    await sleep(2000); let r;
+    try { r = await c.cmd('cat /tmp/nandio-flash.log', { ms: 20000 }); }
+    catch (e) { if (!c.closed) throw e; say('the cable went; the flash goes on by itself. Coming back in...'); c = await again(); continue; }
+    if (!r.ok) continue;
+    for (const l of r.rows.slice(seen)) say('  ' + l); seen = r.rows.length;
+    end = r.rows.find(l => /^(NOT )?FLASHED/.test(l)) || null;
+  }
+  if (!end) throw new Error('no end in /tmp/nandio-flash.log after 5 minutes: read it with "cat /tmp/nandio-flash.log" before anything else, and do not switch the phone off');
+  if (end.startsWith('NOT')) throw new Error('NOT FLASHED. ' + end + '. The kernel running now is untouched, but do not switch the phone off: run flash again, or the card');
+  if (ent && v) try { const d = new Date(), p2 = x => String(x).padStart(2, '0');
+    (ent.nk ||= []).push({ at: d.getFullYear() + '-' + p2(d.getMonth() + 1) + '-' + p2(d.getDate()) + ' ' + p2(d.getHours()) + ':' + p2(d.getMinutes()), over: where });
+    fs.writeFileSync(VERSIONS, JSON.stringify(v, null, 1) + '\n'); } catch (e) { say('could not note it in versions.json: ' + e.message); }
+  say('FLASHED' + (ent ? ': SOS ' + ent.n + '.0' : '') + ' is in the phone\'s flash and starts at every start. ' + (made && ent && made === ent.made ? 'It runs now as well, so nothing needs restarting.' : 'The phone still runs its old kernel until it is switched off and on (not restarted: a restart hangs at the loader marks).'));
   return c;
 }
 // Everything worth reading at once, each to its own file.
@@ -257,6 +374,8 @@ async function run(c, words, say) {
   if (w === 'push') { if (a.length < 2) { say('push <file on the build PC> <path on the phone>'); return false; } say(await push(c, fs.readFileSync(a[0]), a[1])); return true; }
   if (w === 'pull') { if (a.length < 2) { say('pull <path on the phone> <file on the build PC>'); return false; } const d = await pull(c, a[0]); fs.writeFileSync(a[1], d); say(d.length + ' bytes, checked: ' + a[1]); return true; }
   if (w === 'update') { await update(c, a[0] || path.join(TOOLS, 'out', 'init'), say); return true; }
+  if (w === 'boot') { const check = a[0] === 'check', img = (check ? a[1] : a[0]) || path.join(TOOLS, 'kbuild', 'out', 'starnet-mozart.bin'); const n = await boot(c, img, say, { go: !check }); if (n !== c) n.close(); return true; }
+  if (w === 'flash') { const img = a.find(x => x !== 'untried'); if (!img) { say('flash <kernel image> [untried]: the image is always named (a bare default once nearly started the wrong kernel)'); return false; } const n = await flash(c, img, say, { untried: a.includes('untried') }); if (n !== c) n.close(); return true; }
   if (w === 'report') { const d = a[0] || path.join(TOOLS, 'cable', 'report-' + new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)); say('reading everything into ' + d); const r = await report(c, d, say); say(r.done.length + ' read' + (r.failed.length ? ', ' + r.failed.length + ' could not be: ' + r.failed.join('; ') : '') + '\n' + d); return true; }
   const r = await c.cmd(words.join(' '), { row: t => say(t), ms: w === 'run' ? 75000 : w === 'i2cscan' ? 180000 : 30000 });
   say((r.ok ? '= OK ' : '= ERR ') + r.end); return r.ok;

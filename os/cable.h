@@ -7,6 +7,7 @@ int cable_klines(char *out, int max);        // the kernel's errors and USB, SD 
 int cable_usb(char *out, int max);           // the USB controller's word for the far end ("not attached", "configured"); 0 if none
 int cable_usbregs(char *out, int max);       // the USB controller's registers as four lines, the last in words; 0 with no such controller
 // os.c's side, called from the cable's thread:
+int cable_updating(void);                    // 1 while a file or a new system is coming in, and 3 s after (10 Dec, the light)
 int os_key(const char *name);                // a key's number by its name (search, back, start, power, volup, voldown, half, camera), or -1
 void os_input(int kind, int a, int b, int c, int d);   // queue for the main loop: 0 key a (b: 0 press, 1 down, 2 up), 1 tap at a,b, 2 swipe a,b to c,d
 int os_status(char *out, int max);           // Starnet OS's state as lines

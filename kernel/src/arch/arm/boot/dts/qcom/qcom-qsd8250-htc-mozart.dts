@@ -108,9 +108,13 @@
 
 };
 
-/* the motor: GPIO 100 on the HD7 and the HD2 alike, the Leo kernel's gpio-vibrator, a rumble device Starnet OS finds */
+/* the motor: GPIO 112 on the Mozart (9 Dec), the Leo kernel's gpio-vibrator, a rumble device Starnet OS finds. Read from
+ * the Mozart's own ROM: AllLEDMgr.dll's vibrator (IOCTL_LEDMGR_SETVIBRATOR, "SLIGHT_VIB") calls SetGPIOCFG(112, 0x9000)
+ * and then sets pin 0x70 to 1 to start and 0 to stop, through the GPIO driver GIO1:; its tick is on for 120 ms.
+ * GPIO 100 was the HD7's and HD2's, guessed for the Mozart until then. DEX command 0x17 (OEM_Misc.dll's "Turn on
+ * Vibrator Motor") is not this motor: sent by SOS 5.0 it restarted the phone, and is not used */
 &vibrator {
-	enable-gpios = <&gpio 100 GPIO_ACTIVE_HIGH>;
+	enable-gpios = <&gpio 112 GPIO_ACTIVE_HIGH>;
 	status = "okay";
 };
 
@@ -157,6 +161,11 @@
  * battery from the radio side (the node above) and charges it by writing a TPS65200 at I2C 0xD4 (0x6A), which
  * drivers/starnet/tps65200-charger.c now does. So the HD2's DS2746 node goes. 500 mA is what a USB port may be
  * asked for; a wall charger may give 975 mA, set by hand in /sys/class/power_supply/tps65200/input_current_limit */
+/* the Mozart's light takes the Nexus One's command, 0x53, not the HD2's 0x51 (read from its ROM, 10 Dec) */
+&light {
+	compatible = "starnet,microp-led-mode";
+};
+
 &i2c0 {
 	/delete-node/ battery@26;
 

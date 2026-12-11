@@ -109,13 +109,28 @@ export function parse(inner) {
 // the boot loaders, the update loaders), `image` in NK from its first block, and nothing after (IMGFS and the
 // user store left erased, as the HD7 project's makenbh does). The image must fit NK's "at least" count, so a
 // bad block in NK still leaves it room.
+//
+// NK is the last partition in the table (9 Dec; Vereonix: "point of wifi/usb is to push changes to the device
+// permanently, unless some changes need flashing"). At every start the bootloader tells the radio side
+// "mpu_nand_acpu_rw <start of the table's LAST partition, hex> 800" (read in its mailbox in shared memory,
+// 0x1F0200 on, over the cable), and the radio's MPU then lets Linux write that partition and the blocks after it,
+// and nothing before. With the ROM's table that is User (block 1880 on) and NK stays read only: a write from
+// Linux comes back with the controller's MPU error. So the records after NK's (IMGFS, User) are left erased in
+// both copies of the table: each record is a page of its own with its own sum, no count or link between them,
+// and the table ends at the first page that is not FLPART10. NK is then the last partition, the bootloader
+// opens NK on, and Linux writes each later kernel into NK itself (cable/nandio.c flash). `nkLast` false
+// keeps the ROM's table as it is.
 export const KEEP = ['LOGO', 'BLDR', 'BSP', 'DPP', 'USP', 'SLDR1', 'SLDR2'];
-export function osBuild(o, image) {
+export function osBuild(o, image, { nkLast = true } = {}) {
   const nk = o.parts.find(p => p.type === 0x23), per = PPB * PAGE, need = Math.ceil(image.length / per);
   if (!nk) throw new Error('no NK partition in the table');
   if (need > nk.min) throw new Error(`the image takes ${need} blocks; NK has ${nk.size}, and only ${nk.min} are sure to be good`);
-  const out = new Map();
-  for (const k of [0, 1]) if (o.blocks.has(k)) out.set(k, o.blocks.get(k));
+  const out = new Map(), nkAt = o.parts.indexOf(nk);
+  for (const k of [0, 1]) if (o.blocks.has(k)) {
+    const t = Buffer.from(o.blocks.get(k));
+    if (nkLast) t.fill(0xff, (nkAt + 1) * (PAGE + SPARE));
+    out.set(k, t);
+  }
   for (const name of KEEP) {
     const p = o.parts.find(q => q.name === name);
     if (!p) throw new Error(`no ${name} partition`);
@@ -133,7 +148,7 @@ export function osBuild(o, image) {
   head.write('D000FF\n', 0, 'latin1'); head.writeUInt32LE(ks.length, 7); head.writeUInt32LE(o.total, 11);
   const parts = [head];
   for (const k of ks) { const h = Buffer.alloc(8); h.writeUInt32LE(k * BLOCK, 0); h.writeUInt32LE(BLOCK, 4); parts.push(h, out.get(k)); }
-  return { os: Buffer.concat(parts), blocks: ks, nkBlocks: need, nk };
+  return { os: Buffer.concat(parts), blocks: ks, nkBlocks: need, nk, nkLast };
 }
 
 // The inner HTCIMAGE and the signed form around it, signatures left blank: HSPL does not check them (the HD7
@@ -161,11 +176,11 @@ if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(new URL(im
     process.exit(same ? 0 : 1);
   }
   if (process.argv[2] === 'pack') {
-    const [, , , rom, img, outFile] = process.argv;
-    if (!rom || !img || !outFile) { console.log('node nbh.mjs pack <rom RUU_signed.nbh> <starnet-mozart.bin> <out.nbh>'); process.exit(1); }
+    const stockTable = process.argv.includes('--stock-table'), [rom, img, outFile] = process.argv.slice(3).filter(a => a !== '--stock-table');
+    if (!rom || !img || !outFile) { console.log('node nbh.mjs pack <rom RUU_signed.nbh> <starnet-mozart.bin> <out.nbh> [--stock-table]\n  NK is made the last partition, so Linux can write later kernels into it; --stock-table keeps the ROM\'s table (NK then read only to Linux)'); process.exit(1); }
     const u = unwrap(rom), h = parse(u.inner), s = h.sections.find(x => x.type === 0x400);
     const o = osParse(u.inner.subarray(s.offset, s.offset + s.length)), image = fs.readFileSync(img);
-    const b = osBuild(o, image), w = wrap({ device: h.device, version: h.version, language: h.language, cid: h.cid, sections: [{ type: 0x400, data: b.os }] });
+    const b = osBuild(o, image, { nkLast: !stockTable }), w = wrap({ device: h.device, version: h.version, language: h.language, cid: h.cid, sections: [{ type: 0x400, data: b.os }] });
     fs.writeFileSync(outFile, w.nbh);
     // Read it back as the phone would, and check every block.
     const u2 = unwrap(outFile), h2 = parse(u2.inner), s2 = h2.sections[0], o2 = osParse(u2.inner.subarray(s2.offset, s2.offset + s2.length));
@@ -174,8 +189,15 @@ if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(new URL(im
     if (h2.sections.length !== 1 || s2.type !== 0x400) fails.push('sections');
     if (!got.subarray(0, image.length).equals(image)) fails.push('NK is not the image');
     if (got.subarray(image.length).some(x => x !== 0xff)) fails.push('NK not erased after the image');
-    for (const k of b.blocks) if (k < nk2.start && !o2.blocks.get(k).equals(o.blocks.get(k))) fails.push(`block ${k}`);
-    if (o2.parts.map(p => p.name + p.start + p.size).join() !== o.parts.map(p => p.name + p.start + p.size).join()) fails.push('partition table');
+    // the table: the ROM's records as they are, up to NK's (and every one, with --stock-table), the rest erased
+    const keepTo = b.nkLast ? (o.parts.indexOf(b.nk) + 1) * (PAGE + SPARE) : BLOCK;
+    for (const k of b.blocks) if (k < 2) {
+      const t = o2.blocks.get(k);
+      if (!t.subarray(0, keepTo).equals(o.blocks.get(k).subarray(0, keepTo)) || t.subarray(keepTo).some(x => x !== 0xff)) fails.push(`table block ${k}`);
+    } else if (k < nk2.start && !o2.blocks.get(k).equals(o.blocks.get(k))) fails.push(`block ${k}`);
+    const want = b.nkLast ? o.parts.slice(0, o.parts.indexOf(b.nk) + 1) : o.parts;
+    if (o2.parts.map(p => p.name + p.start + p.size).join() !== want.map(p => p.name + p.start + p.size).join()) fails.push('partition table');
+    if (b.nkLast && o2.parts[o2.parts.length - 1]?.type !== 0x23) fails.push('NK is not the last partition');
     const { createHash } = await import('node:crypto'), nbhSha = createHash('sha256').update(w.nbh).digest('hex');
     console.log(`${path.basename(outFile)}: ${w.nbh.length} bytes, sha256 ${nbhSha}`);
     // which version it holds (8 Dec, the lock screen's SOS <n>): kbuild.mjs kept each kernel's number with the sha256 of its
@@ -190,6 +212,8 @@ if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(new URL(im
     } catch (err) { console.log('  its version could not be looked up: ' + err.message); }
     console.log(`  device ${h2.device}, version ${h2.version}, CID ${h2.cid}; one section, the OS, ${b.blocks.length} of ${o.total} blocks`);
     console.log(`  NK: the image (${image.length} bytes) in ${b.nkBlocks} of its ${b.nk.size} blocks (${b.nk.min} sure to be good), from block ${b.nk.start}; ${KEEP.join(', ')} as the ROM has them; IMGFS and User left erased`);
+    console.log(b.nkLast ? `  THE TABLE ENDS AT NK (${o2.parts.map(p => p.name).join(', ')}): the bootloader opens NK to Linux, so later kernels go on over the cable with no flash`
+      : `  the ROM's table as it is (--stock-table): NK stays read only to Linux`);
     console.log(fails.length ? `  READ BACK FAILED: ${fails.join(', ')}` : '  read back: every block as meant');
     process.exit(fails.length ? 1 : 0);
   }

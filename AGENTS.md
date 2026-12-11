@@ -111,7 +111,7 @@ Read from the ROM's `battery.dll` (all 33 of its I2C calls go to device byte 0xD
 
 **On the phone it charges** (Seen, since the second start): `CHARGER CHARGING, 500 MA` from a PC's USB port, the battery gaining. At the first start it did not, as the I2C bus had no clock.
 
-The driver (`kernel/src/drivers/starnet/tps65200-charger.c`) checks every 30 s, asks for a charge at 500 mA to 4.20 V, reads back what the chip did, stops above 55.0 C or below 0 C (project limits; Windows' own were not read), fills only to 4.06 V when it has no temperature, and rests 30 minutes after 8 hours of charging. Nothing tells a wall charger from a PC port, so 975 mA is set by hand: write 975000 to `/sys/class/power_supply/tps65200/input_current_limit`.
+The driver (`kernel/src/drivers/starnet/tps65200-charger.c`) looks for a cable every 500 ms (11 December: it looked only every 30 s, and with Starnet OS reading every 5 s the lock screen took 30 to 40 s to change; Starnet OS now reads each supply's `status` every 250 ms; confirmed working on the phone in SOS 14, the full battery case not reported on its own), takes its full look every 30 s, asks for a charge at 500 mA to 4.20 V, reads back what the chip did, stops above 55.0 C or below 0 C (project limits; Windows' own were not read), fills only to 4.06 V when it has no temperature, and rests 30 minutes after 8 hours of charging. Nothing tells a wall charger from a PC port, so 975 mA is set by hand: write 975000 to `/sys/class/power_supply/tps65200/input_current_limit`.
 
 ## The battery: HTC's DEX link to the radio side
 

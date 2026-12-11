@@ -22,6 +22,7 @@ import { fileURLToPath } from 'node:url';
 import { build, TOOLS, OUT } from './build.mjs';
 import { addLight } from './light-dtb.mjs';
 import { odinText, faceText, widgetLines, pageText } from './standin.mjs';   // the public stand-in station
+const standBlog = () => null;   // MY POSTS needs a station that reads the posts: not in the public repo
 
 const arg = n => { const i = process.argv.indexOf('--' + n); return i < 0 ? null : process.argv[i + 1] || ''; };
 const has = n => process.argv.includes('--' + n);
@@ -36,12 +37,15 @@ const log = []; let buzzes = 0, alerts = [], lamps = { red: 0, green: 0 }, lampL
 const FIX = JSON.parse(fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixture-state.json'), 'utf8'));
 const WINGS = null;   // the public stand-in keeps its made-up wings in fixture-state.json
 const turns = []; let msgs = [], standAsks = 0, standDown = false;
+// MY POSTS only when asked for (SANDBOX_BLOG=fixture or real): its tile goes first on HOME and moves the others down
+const blog = process.env.SANDBOX_BLOG ? standBlog(PORT, process.env.SANDBOX_BLOG === 'real') : null;
 const standIn = http.createServer(async (req, res) => {
   standAsks++;
   if (standDown) { res.writeHead(503).end(); return; }
   const text = s => { res.writeHead(200, { 'content-type': 'text/plain' }); res.end(s); };
-  if (req.url === '/api/handset/face') return text(faceText({ widgets: has('no-widgets') ? [] : widgetLines(FIX, WINGS), alerts, odin: msgs.length > 0, nodes: [{ label: 'NAS', status: 'online' }, { label: 'WORK PC', status: 'online' }, { label: 'LAPTOP', status: 'online' }, { label: 'STAND-IN PC', status: 'asleep' }],
+  if (req.url === '/api/handset/face') return text(faceText({ widgets: has('no-widgets') ? [] : [...(blog ? [blog.tile()] : []), ...widgetLines(FIX, WINGS)], alerts, odin: msgs.length > 0, nodes: [{ label: 'NAS', status: 'online' }, { label: 'WORK PC', status: 'online' }, { label: 'LAPTOP', status: 'online' }, { label: 'STAND-IN PC', status: 'asleep' }],
     jobs: [{ state: 'running', title: 'A made up job, reading the salerooms', agent_id: 'scout' }, { state: 'queued', title: 'A made up job that waits', agent_id: 'haze' }, { state: 'done', title: 'A made up job that finished', agent_id: 'gauge' }, { state: 'failed', title: 'A made up job that failed', agent_id: 'reel' }] }));
+  if (blog && req.url.startsWith('/api/handset/blog')) { const u = new URL(req.url, 'http://x'); if (await blog.handle(req, res, u.pathname, u)) return; }
   if (req.url.startsWith('/api/handset/page?id=')) { const t = pageText(decodeURIComponent(req.url.split('=')[1]), FIX, WINGS); if (!t) { res.writeHead(404).end(); return; } return text(t); }
   if (req.url !== '/api/handset/odin') { res.writeHead(404).end(); return; }
   if (req.method === 'POST') {
@@ -127,7 +131,7 @@ const server = http.createServer(async (req, res) => {
   if (url.pathname === '/type') { if (!/^([a-z0-9]|spc|ret|backspace|dot|comma)$/.test(o.c)) return json(400, {}); await key(o.c, true); return json(200, await key(o.c, false)); }
   if (url.pathname === '/touch') { const ev = at(+o.x, +o.y); if ('down' in o) ev.push({ type: 'btn', data: { down: !!o.down, button: 'left' } }); return json(200, await input(ev)); }
   if (url.pathname === '/boot') { if (!vm) boot(); return json(200, { ok: true }); }
-  if (url.pathname === '/air' && WIFI && /^[dulpqbn012f]$/.test(o.c)) return new Promise(ok => { const s = net.connect(AIR, '127.0.0.1'); let t = ''; s.on('connect', () => s.write(o.c)); s.on('data', d => { t += d; }); s.on('error', () => {}); s.on('close', () => ok(json(200, { text: t }))); });
+  if (url.pathname === '/air' && WIFI && /^[dulpqbnyz0123f]$/.test(o.c)) return new Promise(ok => { const s = net.connect(AIR, '127.0.0.1'); let t = ''; s.on('connect', () => s.write(o.c)); s.on('data', d => { t += d; }); s.on('error', () => {}); s.on('close', () => ok(json(200, { text: t }))); });
   if (url.pathname === '/alert' && !LIVE) { alerts.unshift({ id: (alerts[0] ? alerts[0].id : 100) + 1, at: Date.now(), text: String(o.text || 'A made up alert') }); return json(200, { n: alerts.length }); }
   if (url.pathname === '/standdown') { standDown = !!o.down; return json(200, { standDown }); }
   json(404, {});
