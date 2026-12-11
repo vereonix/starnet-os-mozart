@@ -55,6 +55,8 @@
 		compatible = "starnet,htc-dex-battery";
 		reg = <0x001efe00 0x40>, <0x001ef2e0 0x4>, <0xac100410 0x4>;
 		charge-full-design-microamp-hours = <1300000>;
+		/* 11 Dec: 0.3 ohm, from Vereonix's film (25 % unplugged, 56 % on the cable with 0.15): an estimate, not measured */
+		starnet,internal-resistance-milliohm = <300>;
 		/* 8 Dec: the switch off by DEX 0x14 and the restart by PS_HOLD, pin 25, as Windows does (dex-battery.c) */
 		starnet,ps-hold-pin = <25>;
 	};

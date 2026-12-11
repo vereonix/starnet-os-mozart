@@ -45,7 +45,7 @@ const tilt = c => post('/air', { c });
 const said = async (re, ms = 8000) => { const t = Date.now(); while (Date.now() - t < ms) { if (lines.slice(from).some(l => re.test(l))) return true; await sleep(100); } return false; };
 const quiet = (re, ms) => sleep(ms).then(() => !lines.slice(from).some(l => re.test(l)));
 const mark = () => { from = lines.length; };
-const AUTO = [120, 570], UPRIGHT = [350, 570];        // the bar's last row
+const AUTO = [120, 480], UPRIGHT = [350, 480];        // the bar's last row
 fs.rmSync(path.join(OUT, 'settings-' + PORT + '.img'), { force: true });      // a phone as it came
 const p = spawn('node', [path.join(here, 'sandbox.mjs'), '--wifi', '--quiet', ...(process.env.NO_BUILD ? ['--no-build'] : [])], { env: { ...process.env, SANDBOX_PORT: String(PORT) } });
 let rest = ''; p.stdout.on('data', d => { rest += d; const a = rest.split(/\r?\n/); rest = a.pop(); for (const l of a) lines.push(l.replace(/^ {2}phone: /, '')); });
@@ -76,7 +76,7 @@ try {
   mark(); await tap(...UPRIGHT); check('UPRIGHT on the bar set to upside down turns the screen at once', await said(/^UPRIGHT UPSIDE DOWN$/) && await said(/^TURN UPSIDE DOWN, upright$/)); upside = true; await sleep(400); await pic('t6-bar-upright-upside-down');
   mark(); await tilt('0'); check('and it stays upside down, whichever way the phone is', await quiet(/^TURN /, 1500));
   // kept over a restart
-  mark(); await tap(350, 470); await said(/^PAGE 7$/); mark(); await tap(240, 285);
+  mark(); await tap(350, 380); await said(/^PAGE 7$/); mark(); await tap(240, 285);
   check('restarted, both are kept', await said(/^STARNET OS starting/, 30000) && await said(/^SCREENTURN auto=0 upright=1$/, 8000), lines.slice(from).find(l => /^SCREENTURN/.test(l)));
   await said(/^READY/, 60000); await sleep(1500); const lock = await pic('t7-lock-after-restart');
   mark(); await tilt('2'); await sleep(300); await tilt('0'); check('after it, the sensor still does nothing', await quiet(/^TURN /, 1500));

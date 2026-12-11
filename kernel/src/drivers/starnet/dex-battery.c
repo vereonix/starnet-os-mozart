@@ -19,8 +19,14 @@
  *                    voltage outside 2554 to 4012 raw is thrown away, as battery.dll does
  *   how full         battery.dll's own table of volts for each tenth (its data at 0xedcbe0d8: 4055 mV full, 3581 mV
  *                    one tenth). Ours: the straight lines between its points, nothing at 3400 mV, and the voltage
- *                    put right for the current flowing by a guessed 0.15 ohm. Windows counts the charge in and out
- *                    as well, which this does not, so the figure here moves a little as the load does
+ *                    put right for the current flowing by the battery's own resistance (the tree's, in milliohm)
+ *   the figure shown  (11 Dec) the volts alone are not a figure: the curve is so flat in its middle (2 mV a percent)
+ *                    and the cell moves so much with the current that the phone read 25 %, 56 % as the cable went in
+ *                    and 68, 60, 44, 30 % in the seconds after it came out, and once 1 % (Vereonix's film). Windows counts
+ *                    the charge in and out as well; this cannot yet. So: a reading every 5 s, the middle one of the
+ *                    last minute's, none kept across the cable going in or out, and the figure moved by 1 % in 20 s
+ *                    at most, only up while charging and only down while not. It starts again freely in the first
+ *                    minute after the start, is 100 when the charger says full, and drops at once under 3.45 V
  *
  * Whether it is charging comes from the charger's own driver (tps65200-charger.c) when there is one, the current
  * when not.
@@ -54,6 +60,7 @@
  * Mozart's real motor is GPIO 112, driven by AllLEDMgr.dll through the GIO1: driver (handset-power.md), in the tree.
  */
 #include <linux/delay.h>
+#include <linux/devm-helpers.h>
 #include <linux/io.h>
 #include <linux/jiffies.h>
 #include <linux/mach-msm/msm-proc_comm.h>
@@ -87,6 +94,12 @@
 
 #define FRESH_MS	2000		/* a reading is good for this long */
 #define SULK_MS		30000		/* after no answer, do not ask again for this long */
+#define SAMPLE_MS	5000		/* the figure shown: a reading this often */
+#define SAMPLES		12		/* and the middle one of this many */
+#define SETTLE_SAMPLES	4		/* after the cable goes in or out, this many before the figure moves */
+#define STEP_MS		20000		/* 1 % at most this often */
+#define STARTING_MS	60000		/* after the start, the figure follows the readings freely */
+#define EMPTY_MV	3450		/* under this at rest the figure drops at once */
 
 struct dexbatt {
 	struct device *dev;
@@ -103,6 +116,12 @@ struct dexbatt {
 	u32 vrefv;
 	int mv, ma, tenths;
 	unsigned int asked, answered;
+	struct delayed_work work;	/* the figure shown, worked out every SAMPLE_MS */
+	u16 hist[SAMPLES];		/* the last readings as at rest, mV */
+	int count, next;
+	int way;			/* 1 charging, 2 full, -1 not charging */
+	int shown;			/* percent, -1 none yet */
+	unsigned long stepped, started;
 };
 
 static int dex_cmd_data(struct dexbatt *b, u32 cmd, u32 data)
@@ -231,9 +250,14 @@ static int dex_tenths(int raw)
 /* millivolts for 100 % down to 0 % in tenths: the first ten are battery.dll's, the last is ours */
 static const u16 curve[11] = { 4055, 3974, 3907, 3845, 3795, 3764, 3743, 3719, 3675, 3581, 3400 };
 
-static int dex_capacity(struct dexbatt *b)
+static int dex_rest_mv(struct dexbatt *b)
 {
-	int mv = b->mv - DIV_ROUND_CLOSEST(b->ma * (int)b->ir_mohm, 1000), i;	/* what it would read with nothing flowing */
+	return b->mv - DIV_ROUND_CLOSEST(b->ma * (int)b->ir_mohm, 1000);	/* what it would read with nothing flowing */
+}
+
+static int dex_percent(int mv)
+{
+	int i;
 
 	if (mv >= curve[0])
 		return 100;
@@ -241,6 +265,27 @@ static int dex_capacity(struct dexbatt *b)
 		if (mv >= curve[i])
 			return (10 - i) * 10 + DIV_ROUND_CLOSEST((mv - curve[i]) * 10, curve[i - 1] - curve[i]);
 	return 0;
+}
+
+static int dex_capacity(struct dexbatt *b)
+{
+	return dex_percent(dex_rest_mv(b));
+}
+
+/* the middle one of the readings kept (the lock held, count above 0) */
+static int dex_middle(struct dexbatt *b)
+{
+	u16 s[SAMPLES], t;
+	int i, j;
+
+	memcpy(s, b->hist, b->count * sizeof(s[0]));
+	for (i = 1; i < b->count; i++)
+		for (j = i; j > 0 && s[j] < s[j - 1]; j--) {
+			t = s[j];
+			s[j] = s[j - 1];
+			s[j - 1] = t;
+		}
+	return s[b->count / 2];
 }
 
 /* called with the lock held; 0 when b's readings are fresh */
@@ -298,6 +343,46 @@ static int dex_charger_status(void)
 	return st;
 }
 
+/* the figure shown, moved on by one reading (the note at the top) */
+static void dex_sample(struct work_struct *work)
+{
+	struct dexbatt *b = container_of(to_delayed_work(work), struct dexbatt, work);
+	int st = dex_charger_status();		/* asked without our lock: the charger asks the battery too */
+	int way, mv, target;
+
+	mutex_lock(&b->lock);
+	if (!dex_read(b)) {
+		way = st == POWER_SUPPLY_STATUS_FULL ? 2 : st == POWER_SUPPLY_STATUS_CHARGING ? 1 :
+		      st == POWER_SUPPLY_STATUS_UNKNOWN && b->ma > 20 ? 1 : -1;
+		if (way != b->way) {		/* the cable in or out: the old readings were of another thing */
+			b->way = way;
+			b->count = 0;
+			b->next = 0;
+		}
+		b->hist[b->next] = clamp(dex_rest_mv(b), 0, 65535);
+		b->next = (b->next + 1) % SAMPLES;
+		if (b->count < SAMPLES)
+			b->count++;
+		mv = dex_middle(b);
+		target = dex_percent(mv);
+		if (b->shown < 0 || time_before(jiffies, b->started + msecs_to_jiffies(STARTING_MS))) {
+			b->shown = target;
+		} else if (way == 2) {
+			b->shown = 100;
+		} else if (b->count >= SETTLE_SAMPLES) {
+			if (way < 0 && mv < EMPTY_MV && target < b->shown) {
+				b->shown = target;
+			} else if (time_after_eq(jiffies, b->stepped + msecs_to_jiffies(STEP_MS)) &&
+				   (way > 0 ? target > b->shown : target < b->shown)) {
+				b->shown += way > 0 ? 1 : -1;
+				b->stepped = jiffies;
+			}
+		}
+	}
+	mutex_unlock(&b->lock);
+	schedule_delayed_work(&b->work, msecs_to_jiffies(SAMPLE_MS));
+}
+
 static int dex_get(struct power_supply *psy, enum power_supply_property p, union power_supply_propval *val)
 {
 	struct dexbatt *b = power_supply_get_drvdata(psy);
@@ -314,7 +399,7 @@ static int dex_get(struct power_supply *psy, enum power_supply_property p, union
 	mutex_lock(&b->lock);
 	r = dex_read(b);
 	mv = b->mv; ma = b->ma; tenths = b->tenths;
-	pct = r ? -1 : dex_capacity(b);
+	pct = r ? -1 : b->shown < 0 ? dex_capacity(b) : b->shown;
 	mutex_unlock(&b->lock);
 
 	if (p == POWER_SUPPLY_PROP_PRESENT) {
@@ -377,9 +462,9 @@ static ssize_t raw_show(struct device *dev, struct device_attribute *attr, char 
 
 	mutex_lock(&b->lock);
 	r = dex_read(b);
-	n = sysfs_emit(buf, "result %d  id %u temp %u volt %u current %u fifth %u  vref %u  serial %u check %u  asked %u answered %u\n",
+	n = sysfs_emit(buf, "result %d  id %u temp %u volt %u current %u fifth %u  vref %u  serial %u check %u  asked %u answered %u  shown %d\n",
 		       r, b->raw[0], b->raw[1], b->raw[2], b->raw[3], b->raw[4], readl(b->vref),
-		       readl(b->dex + DEX_SERIAL), readl(b->dex + DEX_SERIAL_CHECK), b->asked, b->answered);
+		       readl(b->dex + DEX_SERIAL), readl(b->dex + DEX_SERIAL_CHECK), b->asked, b->answered, b->shown);
 	mutex_unlock(&b->lock);
 	return n;
 }
@@ -409,6 +494,9 @@ static int dex_probe(struct platform_device *pdev)
 		return dev_err_probe(dev, -ENOMEM, "the link's three addresses are not in the device tree\n");
 	b->full_uah = 1300000;
 	b->ir_mohm = 150;
+	b->shown = -1;
+	b->started = jiffies;
+	b->stepped = jiffies;
 	of_property_read_u32(dev->of_node, "charge-full-design-microamp-hours", &b->full_uah);
 	of_property_read_u32(dev->of_node, "starnet,internal-resistance-milliohm", &b->ir_mohm);
 	platform_set_drvdata(pdev, b);
@@ -445,7 +533,13 @@ static int dex_probe(struct platform_device *pdev)
 	cfg.drv_data = b;
 	cfg.fwnode = dev_fwnode(dev);
 	b->psy = devm_power_supply_register(dev, &dex_desc, &cfg);
-	return PTR_ERR_OR_ZERO(b->psy);
+	if (IS_ERR(b->psy))
+		return PTR_ERR(b->psy);
+	r = devm_delayed_work_autocancel(dev, &b->work, dex_sample);
+	if (r)
+		return r;
+	schedule_delayed_work(&b->work, 0);
+	return 0;
 }
 
 static const struct of_device_id dex_of_match[] = {

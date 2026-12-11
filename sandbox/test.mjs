@@ -29,8 +29,8 @@ try {
   await sleep(1500); await pic('1-lock');
   await tap(240, 650); check('touch opens it', await said('PAGE 1')); await sleep(700); await pic('2-home');
   await shade(); check('pulling down from the top opens the bar', await said('SHADE 1')); await pic('2b-shade');
-  await tap(350, 570); check('no tilt sensor: UPRIGHT on the bar turns the screen upside down at once', await said('TURN UPSIDE DOWN, no tilt sensor')); await sleep(300); await pic('2b2-upside-down');
-  await tap(129, 285); check('touched where UPRIGHT now is, it turns back', await said('TURN AS IT CAME, no tilt sensor')); await tap(350, 380); check('BUTTONS on the bar opens what each button does', await said('PAGE 12')); await sleep(300); await pic('2c-keymap'); await tap(120, 100); check('TEST THEM opens the test page', await said('PAGE 5'));
+  await tap(350, 480); check('no tilt sensor: UPRIGHT on the bar turns the screen upside down at once', await said('TURN UPSIDE DOWN, no tilt sensor')); await sleep(300); await pic('2b2-upside-down');
+  await tap(129, 375); check('touched where UPRIGHT now is, it turns back', await said('TURN AS IT CAME, no tilt sensor')); await tap(350, 290); check('BUTTONS on the bar opens what each button does', await said('PAGE 12')); await sleep(300); await pic('2c-keymap'); await tap(120, 100); check('TEST THEM opens the test page', await said('PAGE 5'));
   for (const [k, n] of [['volup', 'VOLUME UP'], ['voldown', 'VOLUME DOWN'], ['half', 'CAMERA HALF'], ['camera', 'CAMERA FULL'], ['back', 'BACK'], ['start', 'START'], ['search', 'SEARCH'], ['power', 'POWER / LOCK']]) {
     await press(k); check(n + ' is read, down and up', await said('KEY ' + n + ' down') && await said('KEY ' + n + ' up')); }
   check('the three touch keys buzz', (await state()).buzzes >= 3); await pic('3-buttons');
@@ -54,7 +54,7 @@ try {
   const a = await pic('11-full'); await drag(240, 200, 600); const b = await pic('12-scrolled'); check('the conversation scrolls', !a.equals(b) && !long.equals(a));
   await post('/standdown', { down: true }); await tap(240, 82); await type('lost'); await tap(420, 262); await sleep(3500); await pic('13-station-down'); check('a message that fails is kept', await said('KEPT lost'));
   await press('start'); await sleep(4000); await pic('14-home-not-linked'); await post('/standdown', { down: false }); await sleep(7500); await pic('15-home-linked');
-  await shade(); await tap(120, 470); check('ABOUT on the bar opens this phone', await said('PAGE 6')); await sleep(600); await pic('16-this-phone');
+  await shade(); await tap(120, 385); check('ABOUT on the bar opens this phone', await said('PAGE 6')); await sleep(600); await pic('16-this-phone');
   const offs = (await state()).log.filter(l => l === 'SCREEN OFF').length; await press('power'); check('POWER turns the screen off', await said('SCREEN OFF', offs + 1)); await pic('17-off');
   await sleep(6500); const q0 = (await state()).standAsks; await sleep(9000); const q1 = (await state()).standAsks; check('screen off: the station is not asked at all', q1 === q0, q0 + ' then ' + q1);
   const odins = (await state()).log.filter(l => l === 'PAGE 2').length; await press('search'); await sleep(400); check('screen off: the touch keys are dead', (await state()).log.filter(l => l === 'PAGE 2').length === odins);

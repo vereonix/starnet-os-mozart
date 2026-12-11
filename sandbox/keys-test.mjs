@@ -24,7 +24,7 @@ const mark = () => { from = lines.length; };
 // Where things are on the screen: the BUTTONS page's rows (a key a row, PRESSED on the left, HELD on the right) and the list of jobs.
 const ROW = k => 150 + k * 112 + 70, PRESSED = 120, HELD = 360, JOB = a => 94 + a * 54 + 25;
 const K = { POWER: 2, HALF: 3, FULL: 4 }, A = { NOTHING: 0, SCREEN: 1, COMPUTERS: 8, JOBS: 9 };
-const buttons = async () => { await shade(); mark(); await tap(350, 380); return said(/^PAGE 12$/); };
+const buttons = async () => { await shade(); mark(); await tap(350, 290); return said(/^PAGE 12$/); };
 const give = async (k, held, a) => { mark(); await tap(held ? HELD : PRESSED, ROW(k)); await said(/^PAGE 14$/); await tap(240, JOB(a)); };
 // It starts from settings an older Starnet OS saved, if Vereonix's sandbox phone has any: they must still read, keys as they came.
 const settings = path.join(OUT, 'settings-' + PORT + '.img'), toms = path.join(OUT, 'settings-8961.img');
@@ -54,7 +54,7 @@ try {
   await give(K.FULL, 0, A.COMPUTERS); check('taking the last way to wake it is refused', await said(/^KEYMAP refused$/)); await sleep(300); await pic('k4-refused');
   check('and it is not taken', await quiet(/^KEYMAP CAMERA FULL/, 300)); await press('back');
   // kept over a restart
-  await shade(); mark(); await tap(350, 470); await said(/^PAGE 7$/); mark(); await tap(240, 285);
+  await shade(); mark(); await tap(350, 380); await said(/^PAGE 7$/); mark(); await tap(240, 285);
   check('restarted, the buttons keep their jobs', await said(/^STARNET OS starting/, 30000) && await said(/^KEYMAP p=5,6,0,9,1,3,2,4 h=0,0,0,0,0,0,0,0$/, 5000), lines.slice(from).find(l => /^KEYMAP/.test(l)));
   await said(/^READY/, 60000); await sleep(1500);
   mark(); await press('power'); check('POWER, given nothing, does nothing', await quiet(/^SCREEN /, 1500));

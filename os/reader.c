@@ -116,6 +116,7 @@ static void drawBlogList(void) {
     int isNew = *fresh_ == '1', th = rWrap(f, 0, 0, W - 56, title, strlen(title), INK, 0), h = th + 56;
     frame(12, y, W - 24, h, PANEL, isNew ? WARN : EDGE); text(28, y + 16, date, 2, DIM); if (isNew) text(W - 28 - tw("NEW", 2), y + 16, "NEW", 2, WARN);
     rWrap(f, 28, y + 40, W - 56, title, strlen(title), INK, 1);
+    reach(y + h + scroll);
     if (nHits < 48 && y + h > 58 && y < H) { struct hit *q = &hits[nHits++]; q->x = 12; q->y = y < 58 ? 58 : y; q->w = W - 24; q->h = y < 58 ? h - (58 - y) : h; snprintf(q->id, sizeof q->id, "%s", slug); }
     y += h + 10;
   }

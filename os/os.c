@@ -304,6 +304,16 @@ static void drawTrain(void); static void trainKey(int k, int on); static int tra
 enum { HP_COMMAND, HP_TASKS, HP_STATION, HP_N };      // HOME's three tabs (10 Dec, Vereonix); a tab's name is the page's name in the bar too
 static int hp, shade;                      // which of home's sideways pages, and the pull-down bar
 static struct hit { int x, y, w, h; char id[96]; } hits[48]; static int nHits;
+// Vereonix, 11 Dec: "all touch inputs shouldbe top 1/3 all scroll lists for page with options need to be able toscroll up so the
+// bortom options reachtop 1/3 of screen, een ifthst means displaying blank space on lower 2/3". Upright, a page tells reach()
+// where each touchable thing ends (as unscrolled), and may scroll until the lowest of them ends at THUMB.
+enum { THUMB = 267 };
+static int reachY; static void reach(int bottom) { if (bottom > reachY) reachY = bottom; }
+static int shScroll, shMax, shFrom;      // SETTINGS has a scroll of its own, over whatever page it covers
+// a page laid out at fixed places, drawn scrolled by n under a header ending at top; unscrolled() puts the drawing back
+static int usOy, usCt, usCb;
+static void scrolled(int n, int top) { usOy = oy; usCt = clipTop; usCb = clipBot; oy -= n; clipTop = top + n; clipBot = H + n; }
+static void unscrolled(void) { oy = usOy; clipTop = usCt; clipBot = usCb; }
 static int page = LOCK, back[8], backN;
 static int kbOn, shift, sym, scroll, scrollMax;
 static int lit, hasLight, msgNew, micS, micL, micH, batt = -1, plugged, full, stopped, power, radioSilent, report; static char rep[3][48]; static long long tryUntil; static int tryWhat, tried = -1;      // batt: percent, -1 no battery here
@@ -400,7 +410,7 @@ static void anPage(int n, int dir) {      // from the home tab showing to tab n,
   anRect(land ? BARH : 96); an.kind = AN_PAGE; an.dir = dir; an.full = an.rw; an.pos = 0; an.held = 1; anFresh = 1;
 }
 static void anShade(void) {      // the settings, between not there (pos 0) and all the way down (full); whichever way it is going
-  long long u0 = us(); int was = shade, sc = scroll; shade = 0; draw(); memcpy(aFrom, scr, sizeof scr); shade = 1; draw(); memcpy(aTo, scr, sizeof scr); shade = was; scroll = sc; anSet = us() - u0;
+  long long u0 = us(); int was = shade, sc = scroll; if (!was) shScroll = 0; shade = 0; draw(); memcpy(aFrom, scr, sizeof scr); shade = 1; draw(); memcpy(aTo, scr, sizeof scr); shade = was; scroll = sc; anSet = us() - u0;
   anRect(BARH); an.kind = AN_SHADE; an.full = an.rh; an.pos = was ? an.full : 0; an.held = 1; anFresh = 1;
 }
 static void anGo(int to) { an.held = 0; an.from = an.pos; an.to = to; an.t0 = ms(); }
@@ -694,10 +704,11 @@ static void tapKbL(int x, int y) {
 enum { WBTN = 62, WBH = 66, WTOP = 270, WROW = 88, WBOT = 800 };      // the buttons at the top, by the thumb (9 Dec)
 static void drawWifi(void) {
   bar("WIFI"); char t[96]; int st = wv.state; px c = st == WIFI_ON ? ACC : st == WIFI_WRONG || st == WIFI_LOST || st == WIFI_NONE ? BAD : WARN;
-  const int WD = LV(62 - 134, 0); frame(12, WBTN + WBH + 6 + WD, W - 24, 118, PANEL, c); t[0] = 0;
+  const int WD = LV(62 - 134, -scroll); if (!land) { clipTop = WBTN + WBH + 2; clipBot = H - 4; } frame(12, WBTN + WBH + 6 + WD, W - 24, 118, PANEL, c); t[0] = 0;
   if (st == WIFI_ON) { text(28, 152 + WD, "JOINED", 2, c); textn(28, 176 + WD, wv.ssid, 23, 3, INK); snprintf(t, sizeof t, "Address %s", wv.ip); text(28, 218 + WD, t, 2, DIM); }
   else { wrap(28, 156 + WD, W - 60, st == WIFI_JOINING ? "Joining" : st == WIFI_ADDRESS ? "Getting an address" : st == WIFI_NONE ? (wv.why[0] ? wv.why : "No WiFi radio here") : st == WIFI_WRONG ? "Wrong password" : st == WIFI_LOST ? wv.why : st == WIFI_LOOKING ? "Looking" : "Not joined", st == WIFI_LOST || st == WIFI_ADDRESS ? 3 : 4, c, 1); textn(28, 208 + WD, st == WIFI_JOINING || st == WIFI_ADDRESS || st == WIFI_LOST || st == WIFI_WRONG ? wv.ssid : "Touch a network below", 23, 3, INK); }
-  const int wt = LV(190, WTOP); clipTop = wt - 4; clipBot = H - 4;
+  const int wt = LV(190, WTOP); if (land) clipTop = wt - 4; clipBot = H - 4;
+  for (int i = 0; i < wv.n; i++) reach(wt + (i + 1) * WROW - 8);
   for (int i = 0; i < wv.n; i++) {
     int y = wt + i * WROW - scroll; struct wifi_net *n = &wv.net[i]; frame(12, y, W - 24, WROW - 8, PANEL, n->known ? ACC : EDGE);
     textn(28, y + 14, n->ssid, 20, 3, n->kind == WN_OTHER ? DIM : INK); bars(W - 70, y + 16, n->bars, ACC);
@@ -716,7 +727,7 @@ static void drawPass(void) {
 }
 static void tapWifi(int x, int y) {
   if (!land && y >= WBTN && y < WBTN + WBH) { buzz(); if (x < 240) wifi_scan(); else if (wv.ssid[0]) wifi_forget(); return; }
-  int wt = LV(190, WTOP), i = (y - wt + scroll) / WROW; if (y < wt || i >= wv.n) return;
+  int wt = LV(190, WTOP), rel = y - wt + scroll, i = rel / WROW; if (rel < 0 || y < (land ? wt : WBTN + WBH) || i >= wv.n) return;
   struct wifi_net *n = &wv.net[i]; if (n->kind == WN_OTHER) return;
   buzz(); if (n->kind == WN_OPEN || n->known) wifi_join(n->ssid, ""); else { snprintf(passFor, sizeof passFor, "%s", n->ssid); memset(pass, 0, sizeof pass); sym = shift = 0; go(PASS); }
 }
@@ -738,6 +749,7 @@ static void drawSound(void) {
     btn(y0 + 346, 100, set.offCheck ? "ALERTS WHILE OFF: YES" : "ALERTS WHILE OFF: NO", set.offCheck ? "Asks the station once a minute" : "Nothing is asked, screen off", set.offCheck ? ACC : EDGE);
     scrollMax = 62 + 446 + 10 - H; if (scrollMax < 0) scrollMax = 0; clipTop = 0; return;
   }
+  reach(788); scrolled(scroll, 58);
   frame(12, 66, W - 24, 118, PANEL, have ? ACC : BAD); if (!have) text(28, 84, "No speaker here", 4, BAD); else if (!set.vol) text(28, 80, "SILENT", 5, WARN); else { snprintf(t, sizeof t, "VOLUME %d", set.vol); text(28, 80, t, 5, INK); }
   for (int i = 0; i < 10; i++) box(28 + i * 43, 138, 36, 30, i < set.vol ? ACC : EDGE);
   frame(12, 196, 222, 88, PANEL, EDGE); mid(12, 222, 216, "-", 6, INK); frame(246, 196, 222, 88, PANEL, EDGE); mid(246, 222, 216, "+", 6, INK);
@@ -750,6 +762,7 @@ static void drawSound(void) {
   for (int i = 0; i < 20; i++) box(28 + i * 21, 548, 17, 26, micS == MIC_ON && i * 5 < micL ? BAD : EDGE);
   btn(600, 76, "THE LIGHT", hasLight ? "What it shows. Touch to see" : "None here", EDGE);
   btn(688, 100, set.offCheck ? "ALERTS WHILE OFF: YES" : "ALERTS WHILE OFF: NO", set.offCheck ? "Asks the station once a minute" : "Nothing is asked, screen off", set.offCheck ? ACC : EDGE);
+  unscrolled();
 }
 static void tapSound(int x, int y) {
   if (land) {
@@ -759,7 +772,8 @@ static void tapSound(int x, int y) {
     else if (r >= 346 && r < 446) { set.offCheck = !set.offCheck; keepSet(); logf_("OFFCHECK %d\n", set.offCheck); }
     return;
   }
-  if (y < 196) return;
+  if (y < 58) return;
+  y += scroll; if (y < 196) return;
   if (y < 284) { volTo(set.vol + (x < 240 ? -1 : 1)); return; }
   buzz();
   if (y >= 296 && y < 372) { if (x < 240) volTo(set.vol ? 0 : set.lastVol); else tapSounds(); }
@@ -770,6 +784,7 @@ static void tapSound(int x, int y) {
 }
 static void drawLight(void) {
   bar("THE LIGHT"); if (!hasLight) { wrap(20, 80, W - 40, "No light here", 4, BAD, 1); return; }
+  reach(66 + (L_N - 1) * 104 - 8);
   clipTop = 58; int y0 = 66 - scroll, ft = y0 + (L_N - 1) * 104 + 16;
   for (int i = 1; i < L_N; i++) { int y = y0 + (i - 1) * 104; frame(12, y, W - 24, 96, PANEL, lit == i ? ACC : EDGE); text(28, y + 18, LIGHT_NAME[i], 3, lit == i ? ACC : INK); text(28, y + 56, LIGHT_LOOK[i], 3, strstr(LIGHT_LOOK[i], "RED") ? BAD : ACC); }
   text(20, ft, "Touch one: it shows 8 seconds", 2, DIM); text(20, ft + 30, lit ? "NOW:" : "NOW: OFF", 3, DIM); if (lit) text(106, ft + 30, LIGHT_NAME[lit], 3, INK);
@@ -858,7 +873,7 @@ static void battery(void) {
 // Vereonix, 2 Dec: "this to be a proper UI OS on a small touch screen. so need widget style blocks to display info". The
 // station says what each widget holds (widgets.mjs); here they are only laid out and drawn.
 static const char *HPNAME[HP_N] = { "COMMAND", "TASKS", "STATION" };
-static void hit(int x, int y, int w, int h, const char *id) { int ht = LV(58, 96); if (nHits < 48 && y + h > ht && y < H) { struct hit *q = &hits[nHits++]; q->x = x; q->y = y < ht ? ht : y; q->w = w; q->h = y < ht ? h - (ht - y) : h; snprintf(q->id, sizeof q->id, "%s", id); } }
+static void hit(int x, int y, int w, int h, const char *id) { int ht = LV(58, 96); reach(y + h + scroll); if (nHits < 48 && y + h > ht && y < H) { struct hit *q = &hits[nHits++]; q->x = x; q->y = y < ht ? ht : y; q->w = w; q->h = y < ht ? h - (ht - y) : h; snprintf(q->id, sizeof q->id, "%s", id); } }
 static px toneOf(const char *t) { return !strcmp(t, "bad") ? BAD : !strcmp(t, "warn") ? WARN : EDGE; }
 static void widget(int x, int y, int w, int h, const char *id, px edge, const char *title, const char *big, const char *small) {
   frame(x, y, w, h, PANEL, edge); textn(x + 14, y + 12, title, (w - 24) / 12, 2, edge == EDGE ? ACC : edge);
@@ -867,7 +882,7 @@ static void widget(int x, int y, int w, int h, const char *id, px edge, const ch
 }
 static int needCount(void) { char t[8]; int n = 0; while (line(face, "need", n, t, sizeof t)) n++; return n; }
 static void drawHome(void) {
-  static char t[720], c[720]; int y = LV(64, 104) - scroll, n = 0; nHits = 0; clipTop = LV(58, 96);
+  static char t[720]; int y = LV(64, 104) - scroll, n = 0; nHits = 0; clipTop = LV(58, 96);
   const int t2 = (W - 36) / 2, x2 = 12 + t2 + 12;      // two tiles across, whatever the width
   if (hp == HP_COMMAND) {
     int col = 0;
@@ -965,14 +980,15 @@ static int clampi(int v, int lo, int hi);
 static void tile(int i, int x, int y, int w) {
   static const char *N[8] = { "SILENT", "WIFI", "SOUND", "BUTTONS", "ABOUT", "POWER", "AUTO-ROTATE", "UPRIGHT" }; char t[64]; px e = EDGE; t[0] = 0;
   if (i == 0) { snprintf(t, sizeof t, set.vol ? "Off" : "ON"); if (!set.vol) e = WARN; }
-  else if (i == 1) { snprintf(t, sizeof t, "%.14s", wv.state == WIFI_ON ? wv.ssid : wv.state == WIFI_NONE ? (!strncmp(wv.why, "Waking", 6) ? "Waking" : "None here") : wv.state == WIFI_JOINING || wv.state == WIFI_ADDRESS ? "Joining" : "Not joined"); e = wv.state == WIFI_ON ? ACC : wv.state == WIFI_NONE ? EDGE : WARN; }
+  else if (i == 1) { snprintf(t, sizeof t, "%.32s", wv.state == WIFI_ON ? wv.ssid : wv.state == WIFI_NONE ? (!strncmp(wv.why, "Waking", 6) ? "Waking" : "None here") : wv.state == WIFI_JOINING || wv.state == WIFI_ADDRESS ? "Joining" : "Not joined"); e = wv.state == WIFI_ON ? ACC : wv.state == WIFI_NONE ? EDGE : WARN; }
   else if (i == 2) snprintf(t, sizeof t, "%.14s", lit ? LIGHT_LOOK[lit] : "Light off");
   else if (i == 3) snprintf(t, sizeof t, "Their jobs");
   else if (i == 4) snprintf(t, sizeof t, "%d MB free", readKb("/proc/meminfo", "MemAvailable:") / 1024);
   else if (i == 5) snprintf(t, sizeof t, "Switch off");
   else if (i == 6) { snprintf(t, sizeof t, tn.autoTurn ? "On" : "Off"); if (tn.autoTurn) e = ACC; }
   else snprintf(t, sizeof t, tn.upsideDown ? "Upside down" : "As it came");
-  frame(x, y, w, 84, PANEL, e); text(x + 14, y + 12, N[i], 2, ACC); text(x + 14, y + 42, t, 3, INK);
+  frame(x, y, w, 84, PANEL, e); text(x + 14, y + 12, N[i], 2, ACC);
+  if (tw(t, 3) <= w - 24) text(x + 14, y + 42, t, 3, INK); else wrap(x + 14, y + 38, w - 24, t, 2, INK, 1);      // never cut off (11 Dec)
 }
 static void shadeLines(int y) {
   char t[64];
@@ -985,15 +1001,20 @@ static void shadeLines(int y) {
 static void drawShade(void) {
   char t[64];
   if (land) {
-    box(0, 0, W, H, RGB(4, 7, 14)); bar("SETTINGS"); int w2 = (W - 36) / 2;
+    shMax = 0; box(0, 0, W, H, RGB(4, 7, 14)); bar("SETTINGS"); int w2 = (W - 36) / 2;
     for (int i = 2; i < 8; i++) tile(i, 12 + (i - 2) % 2 * (w2 + 12), 66 + (i - 2) / 2 * 94, w2);
     shadeLines(356); mid(0, W, 444, "PUSH UP, OR PRESS BACK", 2, DIM); return;
   }
   box(0, 56, W, H - 56, RGB(4, 7, 14)); bar("SETTINGS");
-  frame(12, 66, 456, 84, PANEL, ACC); if (set.vol) snprintf(t, sizeof t, "VOLUME %d", set.vol); else snprintf(t, sizeof t, "SILENT"); text(28, 78, t, 3, set.vol ? INK : WARN); for (int i = 0; i < 10; i++) box(28 + i * 43, 112, 36, 26, i < set.vol ? ACC : EDGE);
-  frame(12, 160, 222, 76, PANEL, EDGE); mid(12, 222, 174, "-", 6, INK); frame(246, 160, 222, 76, PANEL, EDGE); mid(246, 222, 174, "+", 6, INK);
-  for (int i = 0; i < 8; i++) tile(i, i % 2 ? 246 : 12, 246 + i / 2 * 94, 222);
-  shadeLines(626); mid(0, W, 740, "PUSH UP, OR PRESS BACK", 2, DIM);
+  shMax = 156 + 4 * 94 - 10 - THUMB; if (shScroll > shMax) shScroll = shMax;
+  scrolled(shScroll, 56);
+  // one row for the volume (11 Dec), so the first tiles are up by the thumb; the rest scroll up to it
+  frame(12, 64, 100, 84, PANEL, EDGE); mid(12, 100, 82, "-", 6, INK); frame(368, 64, 100, 84, PANEL, EDGE); mid(368, 100, 82, "+", 6, INK);
+  frame(120, 64, 240, 84, PANEL, ACC); if (set.vol) snprintf(t, sizeof t, "VOLUME %d", set.vol); else snprintf(t, sizeof t, "SILENT"); mid(120, 240, 76, t, 3, set.vol ? INK : WARN);
+  for (int i = 0; i < 10; i++) box(131 + i * 22, 110, 18, 26, i < set.vol ? ACC : EDGE);
+  for (int i = 0; i < 8; i++) tile(i, i % 2 ? 246 : 12, 156 + i / 2 * 94, 222);
+  shadeLines(536); mid(0, W, 650, shScroll < shMax ? "PUSH UP FOR MORE. BACK CLOSES" : "PUSH UP AGAIN, OR PRESS BACK", 2, DIM);
+  unscrolled();
 }
 static void drawShadeBand(void) {
   char t[32]; box(0, 0, BANDW, H, RGB(4, 7, 14));
@@ -1015,9 +1036,11 @@ static void tapShadeBand(int x, int y) {
 }
 static void tapShade(int x, int y) {
   if (land) { int r = (y - 66) / 94; if (y < 66 || r > 2) return; shadeAct(2 + r * 2 + (x >= W / 2)); return; }
-  if (y >= 160 && y < 236) { volTo(set.vol + (x < 240 ? -1 : 1)); return; }
-  if (y < 246 || y >= 246 + 4 * 94) return;
-  shadeAct((y - 246) / 94 * 2 + (x >= 240));
+  if (y < 56) return;
+  y += shScroll;
+  if (y >= 64 && y < 148) { if (x < 116) volTo(set.vol - 1); else if (x >= 364) volTo(set.vol + 1); return; }
+  if (y < 156 || y >= 156 + 4 * 94) return;
+  shadeAct((y - 156) / 94 * 2 + (x >= 240));
 }
 static void openView(const char *id) { pthread_mutex_lock(&mu); snprintf(viewId, sizeof viewId, "%s", id); view[0] = 0; viewState = 0; pthread_mutex_unlock(&mu); viewBackN = 0; logf_("VIEW %s\n", id); page = page == VIEW ? HOME : page; go(VIEW); }
 static void tapHome(int x, int y) {
@@ -1049,6 +1072,7 @@ enum { KM_ROW = 112 };
 static void drawKeymap(void) {
   bar("BUTTONS");
   if (!land) { frame(12, 64, 212, 76, PANEL, EDGE); mid(12, 212, 90, "BUTTON TEST", 3, INK); frame(232, 64, 236, 76, PANEL, EDGE); mid(232, 236, 90, "AS THEY CAME", 3, INK); }
+  reach(KM_TOP + K_N * KM_ROW - 6);
   clipTop = KM_TOP - 4; int y0 = KM_TOP - scroll;
   for (int k = 0; k < K_N; k++) {
     int y = y0 + k * KM_ROW; frame(12, y, W - 24, KM_ROW - 6, PANEL, EDGE); text(26, y + 10, KSHOW[k], 3, INK);
@@ -1060,6 +1084,7 @@ static void drawKeymap(void) {
 static void drawPick(void) {
   bar(KSHOW[pickKey]); text(20, 66, pickHold ? "WHEN HELD, IT DOES:" : "WHEN PRESSED, IT DOES:", 3, DIM);
   int cur = pickHold ? km.hold[pickKey] : km.press[pickKey]; clipTop = 90;
+  reach(94 + A_N * 54 - 4);
   for (int a = 0; a < A_N; a++) { int y = 94 + a * 54 - scroll; frame(12, y, W - 24, 50, PANEL, a == cur ? ACC : EDGE); text(28, y + 13, ALONG[a], 3, a == cur ? ACC : INK); }
   scrollMax = 94 + A_N * 54 + 10 - H; if (scrollMax < 0) scrollMax = 0; clipTop = 0;
   if (ms() < refusedUntil) { int fy = LV(70, 250); frame(24, fy, W - 48, LV(220, 250), PANEL, WARN); mid(24, W - 48, fy + 28, "NOT ALLOWED", 4, WARN); wrap(48, fy + 90, W - 96, "One side button must turn the screen on, or nothing could wake it.", 3, INK, 1); }
@@ -1077,8 +1102,10 @@ static void drawDevice(void) {
 static void drawOff(void) {      // CANCEL first, up by the thumb; the ways out below it, the switch off furthest (9 Dec)
   bar("POWER");
   if (land) { wrap(20, 90, W - 40, "CANCEL, RESTART and SWITCH OFF are in the band by your thumb. CANCEL is the top one.", 3, DIM, 1); return; }
+  reach(500); scrolled(scroll, 58);
   frame(40, 70, 400, 130, PANEL, ACC); mid(0, W, 118, "CANCEL", 5, INK);
   frame(40, 220, 400, 130, PANEL, WARN); mid(0, W, 268, "RESTART", 5, INK); frame(40, 370, 400, 130, PANEL, BAD); mid(0, W, 418, "SWITCH OFF", 5, INK);
+  unscrolled();
 }
 // Holding the power key 10 s switches the phone off, whatever the keys' jobs (Vereonix, 8 Dec: "holding the power (screen
 // lock button) for 10 seconds should turn the device off completely, as currently I keep having to remove the
@@ -1126,7 +1153,7 @@ static void drawBand(void) {
 }
 static void contentVp(void) { vp(contentX, land ? PH - BANDW : PW, land ? PW : PH); oy = -liftNow(); }
 static void draw(void) {
-  vp(0, SW, land ? PW : PH); box(0, 0, W, H, screenOn ? BG : 0); scrollMax = 0; contentVp();
+  vp(0, SW, land ? PW : PH); box(0, 0, W, H, screenOn ? BG : 0); scrollMax = 0; reachY = 0; contentVp();
   if (!screenOn) return;
   wifi_look(&wv);
   pthread_mutex_lock(&mu);
@@ -1134,6 +1161,7 @@ static void draw(void) {
   switch (page) { case WIFI: drawWifi(); break; case PASS: drawPass(); break; case LOCK: drawLock(); break; case HOME: drawHome(); break; case ODIN: drawOdin(); break; case NODES: drawList("COMPUTERS", "node", 1); break;
     case JOBS: drawList("JOBS", "job", 0); break; case KEYS: drawKeys(); break; case DEVICE: drawDevice(); break; case OFF: drawOff(); break; case SOUND: drawSound(); break; case LIGHT: drawLight(); break; case VIEW: drawView(); break;
     case KEYMAP: drawKeymap(); break; case PICK: drawPick(); break; case TRAIN: drawTrain(); break; case MY_LIST: drawBlogList(); break; case MY_POST: drawBlogPost(); break; }
+  if (!land && reachY - THUMB > scrollMax) scrollMax = reachY - THUMB;
   if (shade) drawShade();
   pthread_mutex_unlock(&mu);
   vp((SW - PW) / 2, PW, land ? PW : PH);        // what covers the whole screen is 480 wide, in the middle
@@ -1189,7 +1217,7 @@ static void tap(int x, int y) {
   else if (page == SOUND) tapSound(x, y);
   else if (page == LIGHT) { int i = (y - 66 + scroll) / 104 + 1; if (y >= 66 && i < L_N && hasLight) { buzz(); tryWhat = i; tryUntil = ms() + 8000; } }
   else if (page == PASS) { if (!land && y >= KBY && y < KBY + KBH) tapKb(x, y); }
-  else if (page == OFF) { if (!land) { if (y >= 70 && y < 200) goBack(); else if (y >= 220 && y < 350) off(RB_AUTOBOOT); else if (y >= 370 && y < 500) off(RB_POWER_OFF); } }
+  else if (page == OFF) { if (!land && y >= 58) { y += scroll; if (y >= 70 && y < 200) goBack(); else if (y >= 220 && y < 350) off(RB_AUTOBOOT); else if (y >= 370 && y < 500) off(RB_POWER_OFF); } }
   else if (page == KEYMAP) tapKeymap(x, y);
   else if (page == PICK) tapPick(x, y);
   else if (page == VIEW) tapView(x, y);
@@ -1311,7 +1339,7 @@ enum { TAP_SLOP = 30, FLING_MIN = 340, FLING_TAU = 475, FLING_STOP = 20, FLING_L
 static struct { long long t; int y; } trail[16]; static int trailN, sy0, scrolling, caught, flingSet;
 static double flingV, flingPos; static long long flingAt;
 static int scrolls(void) {      // the page under a moving finger scrolls with it
-  return !gest && !shade && !inBand && y0 - liftNow() >= 60 && (page == ODIN || page == NODES || page == JOBS || page == WIFI || page == HOME || page == VIEW || page == KEYMAP || page == SOUND || page == LIGHT || page == PICK || page == DEVICE || page == MY_LIST || page == MY_POST) && (page != HOME || abs(ty - y0) > abs(tx - x0));
+  return !gest && !shade && !inBand && y0 - liftNow() >= 60 && (page == ODIN || page == NODES || page == JOBS || page == WIFI || page == HOME || page == VIEW || page == KEYMAP || page == SOUND || page == LIGHT || page == PICK || page == DEVICE || page == OFF || page == MY_LIST || page == MY_POST) && (page != HOME || abs(ty - y0) > abs(tx - x0));
 }
 static void flingGo(void) {     // the finger lifted from a scroll: fast enough, the list goes on
   if (trailN < 2) return;
@@ -1334,7 +1362,7 @@ static void flingTick(void) {   // each frame while it goes: on by its speed, th
   scroll = flingSet = s;
 }
 static void touch(int on) {
-  if (on && !down) { down = 1; x0 = tx; y0 = ty; moved = 0; sc0 = scroll; caught = flingV != 0; flingV = 0; scrolling = 0; trailN = 0; gest = G_NONE; downAt = ms(); an.kind = AN_NONE; }
+  if (on && !down) { down = 1; x0 = tx; y0 = ty; moved = 0; sc0 = scroll; caught = flingV != 0; flingV = 0; scrolling = 0; trailN = 0; shFrom = shScroll; gest = G_NONE; downAt = ms(); an.kind = AN_NONE; }
   else if (!on && down) { down = 0; int dx = tx - x0, dy = ty - y0;
     if (!screenOn) return;
     if (!moved) { if (!caught) tap(x0, y0); }       // a touch that stopped a coasting list is no tap
@@ -1349,7 +1377,7 @@ static void touch(int on) {
       if (yes) { hp = (hp + (an.dir > 0 ? 1 : HP_N - 1)) % HP_N; scroll = 0; logf_("HP %d\n", hp); }
       if (an.kind == AN_PAGE) anGo(yes ? an.full : 0);
     }
-    else if (shade) { if (dy < -100) shadeTo(0); }
+    else if (shade) {}      // it was a scroll of SETTINGS
     else if (scrolling) flingGo();
     gest = G_NONE; }
 }
@@ -1358,7 +1386,7 @@ static void drag(void) {
   if (!moved && (abs(ty - y0) > TAP_SLOP || abs(tx - x0) > TAP_SLOP)) {
     moved = 1; sy0 = ty;      // from here the list follows, with no jump
     int dx = tx - x0, dy = ty - y0, across = abs(dx) > abs(dy);      // and the way it first went says what it is
-    if (shade) gest = dy < 0 && !across ? G_SHUT : G_NONE;
+    if (shade) gest = dy < 0 && !across && shScroll >= shMax ? G_SHUT : G_NONE;
     else if (inBand || page == LOCK) gest = G_NONE;
     else if (y0 - liftNow() < 60 && dy > 0 && !across && page != OFF && page != PASS) gest = G_PULL;
     else if (page == HOME && across) gest = G_SIDE;
@@ -1372,6 +1400,7 @@ static void drag(void) {
     if (an.kind != AN_PAGE || an.dir != dir) anPage((hp + (dir > 0 ? 1 : HP_N - 1)) % HP_N, dir);
     an.pos = clampi(abs(tx - x0), 0, an.full); an.held = 1;
   }
+  if (moved && shade && gest == G_NONE && !inBand && shMax) shScroll = clampi(shFrom + sy0 - ty, 0, shMax);
   if (moved && scrolls()) {
     scrolling = 1; scroll = sc0 + (page == ODIN ? ty - sy0 : sy0 - ty); if (scroll > scrollMax) scroll = scrollMax; if (scroll < 0) scroll = 0;
     trail[trailN % 16].t = ms(); trail[trailN % 16].y = ty; trailN++;
@@ -1663,6 +1692,7 @@ int main(void) {
   int con = open("/dev/console", O_RDWR); if (con >= 0) { dup2(con, 0); dup2(con, 1); dup2(con, 2); if (con > 2) close(con); }
   logf_("STARNET OS starting\n"); versionLook(); mods();
   panel_light(1);   // a start with the light left off (an update while locked) must not stay dark
+  keys_pull();      // or the volume and camera keys read as held and are never heard
   if (pipe2(wake, O_CLOEXEC | O_NONBLOCK)) logf_("no pipe\n");
   cableArg();
   int tty = open("/dev/tty0", O_RDWR | O_CLOEXEC); if (tty >= 0) ioctl(tty, 0x4B3A, 1);    // KDSETMODE graphics: no console text over the screen

@@ -17,7 +17,7 @@ const press = async (k, hold = 60) => { await post('/key', { k, down: true }); a
 const tap = async (x, y) => { await post('/touch', { x, y, down: true }); await sleep(40); await post('/touch', { x, y, down: false }); await sleep(90); };
 const shade = async () => { await post('/touch', { x: 240, y: 20, down: true }); for (let i = 1; i <= 6; i++) { await post('/touch', { x: 240, y: 20 + i * 50 }); await sleep(30); } await post('/touch', { x: 240, y: 320, down: false }); await sleep(350); };
 const swipe = async dir => { const a = dir > 0 ? 400 : 80, b = dir > 0 ? 80 : 400; await post('/touch', { x: a, y: 500, down: true }); for (let i = 1; i <= 6; i++) { await post('/touch', { x: a + (b - a) * i / 6, y: 500 }); await sleep(30); } await post('/touch', { x: b, y: 500, down: false }); await sleep(350); };
-const wifiPage = async () => { await shade(); await tap(350, 290); };
+const wifiPage = async () => { await shade(); await tap(350, 200); };
 const ROW = ['qwertyuiop', 'asdfghjkl', 'zxcvbnm'];
 const type = async t => { let sym = false; for (const c of t) { const d = '1234567890'.indexOf(c); if ((d >= 0) !== sym) { await tap(36, 262); sym = d >= 0; } if (d >= 0) { await tap(d * 48 + 24, 130); continue; } for (let r = 0; r < 3; r++) { const i = ROW[r].indexOf(c); if (i >= 0) await tap([0, 24, 72][r] + i * 48 + 24, 108 + r * 44 + 22); } } if (sym) await tap(36, 262); };
 let lines = [], from = 0;

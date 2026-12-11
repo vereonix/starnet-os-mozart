@@ -79,3 +79,22 @@ int panel_light(int on) {
   pthread_mutex_unlock(&spi_lock);
   return 1;
 }
+
+// The side keys (11 Dec; Vereonix: "he physical volume buttons do nothing"). The kernel's gpio-keys sets no pull on their pins,
+// and a start can leave them with none: each then reads low, as if held, and no press is ever heard. Seen on 14.0 and
+// proved there by hand: pins 41 and 94 read low until given a pull-up. 151 and 152 (the camera) read low the same way.
+// Pins 16 to 42 are set in the second block, the rest in the first. The kernel's tree is the proper place, at its next build.
+void keys_pull(void) {
+  static const int pins[4] = { 41, 94, 151, 152 };
+  if (!ready()) return;
+  int m = open("/dev/mem", O_RDWR | O_SYNC); if (m < 0) return;
+  uint8_t *first = mmap(0, 0x1000, PROT_READ | PROT_WRITE, MAP_SHARED, m, 0xa8e00000); close(m);
+  if (first == MAP_FAILED) return;
+  pthread_mutex_lock(&spi_lock);
+  for (int i = 0; i < 4; i++) {
+    int p = pins[i]; volatile uint8_t *b = p >= 16 && p <= 42 ? tlmm : first; int at = p >= 16 && p <= 42 ? TLMM_PAGE : 0x40;
+    R(b, at) = p; __sync_synchronize(); R(b, at + 4) = 3 << 6 | 3; __sync_synchronize();      // 8 mA, pull-up, plain GPIO
+  }
+  pthread_mutex_unlock(&spi_lock);
+  munmap(first, 0x1000);
+}
