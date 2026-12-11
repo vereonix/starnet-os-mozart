@@ -13,8 +13,8 @@ It also documents the bootloader unlock (SPL downgrade, RSPL, HSPL) step by step
 > **Status (December 2026)**
 > - **Bootloader unlock**: complete and verified on a T8698. See [GUIDE.md](GUIDE.md).
 > - **Kernel and Starnet OS**: boot in the qemu-hd2 emulator by the same route the Mozart's bootloader uses, with display, keys, light, battery, charging and WiFi working.
-> - **11 December:** a newer build (SOS 14) is on the phone, and the screen now follows the cable being plugged in or pulled out almost at once (confirmed on the phone). The code here is the current source, work in progress included; the table and the paragraphs below were last brought fully up to date on 8 December.
-> - **On Mozart hardware (five starts, 5 to 8 December 2026)**: the phone's bootloader takes the image, and the kernel and Starnet OS start. The Mozart's radio side refuses every clock the kernel asks for, so the kernel now sets them itself: **the phone charges, a PC enumerates it over USB at high speed and reads it over the cable, and the WiFi chip and its firmware answer.** Joining a WPA2 network failed until 8 December, when its four causes were found and each fix proved by hand on the phone; the fixes and a touch screen driver are built and pass in the emulator, not yet flashed. Sound, the light and the internal card do not work yet. Throughout this repository, every result states whether it was seen on the phone or only in an emulator.
+> - **On Mozart hardware, 11 December 2026**: SOS 14 is on the phone and works. Seen there since 8 December: **the touch screen, WiFi, and new versions written into the phone's flash over USB or WiFi, still there after a restart, with no SD card.** The screen follows the cable being plugged in or pulled out almost at once. Playing audio files does not work, and some of the current code is work in progress.
+> - **The first five starts (5 to 8 December 2026)**: the phone's bootloader takes the image, and the kernel and Starnet OS start. The Mozart's radio side refuses every clock the kernel asks for, so the kernel sets them itself. Throughout this repository, every result states whether it was seen on the phone or only in an emulator; [AGENTS.md](AGENTS.md) was last brought fully up to date on 8 December.
 
 Built by Vereonix with Claude (Anthropic's AI model), which did most of the research, code and testing. AI agents picking this project up should start at [AGENTS.md](AGENTS.md).
 
@@ -35,18 +35,19 @@ The second and third images are from emulators. The home screen shows sample dat
 | Linux 7.1.6 kernel for the Mozart | Boots in qemu-hd2 | `kernel/` |
 | Loader (Windows CE header, started by HTC's SPL) | Works in qemu-hd2 | `kernel/shim.S` |
 | Flashable NBH (OS partition only) | **Flashed under HSPL and started on a Mozart** | `kernel/nbh.mjs` |
-| Kernel and Starnet OS on the Mozart | **Started on hardware, five times**: screen, battery reading, charging and USB work; the WiFi chip answers; a WPA2 join worked by hand, its built fixes not yet flashed | [AGENTS.md](AGENTS.md), "The second to fifth starts" |
+| Kernel and Starnet OS on the Mozart | **Works on hardware** (SOS 14, 11 Dec): screen, touch, keys, battery, charging, USB and WiFi | [AGENTS.md](AGENTS.md), "The second to fifth starts" (to 8 Dec) |
 | Clocks and pins set by the kernel (the radio side refuses them) | **Works on hardware**: I2C, SD 1, USB | `kernel/src/drivers/starnet/qsd8250-direct-clk.c` |
-| USB and the cable to a PC (read, push, update with no flash) | **Works on hardware**: enumerated at high speed, `report` read over it | `os/cable.c`, `cable/phone.mjs` |
+| USB and the cable to a PC (read, push, update, over USB or WiFi) | **Works on hardware**; a new kernel written into the flash this way is kept over a restart | `os/cable.c`, `cable/phone.mjs`, `cable/nandio.c` |
 | Windows Phone ROM reader (NBH, IMGFS, XPRESS) | Reads all 4,669 files of the Orange UK 1.30 ROM | `kernel/nbh.mjs`, `kernel/imgfs.mjs` |
-| WiFi, BCM4329 with the phone's own 2010 firmware | Works in qemu-hd2. On hardware: the chip answers; the real firmware is the one in Windows' own driver, not the ROM's test firmware; a WPA2 join completed with fixes made by hand (8 Dec), the built fixes not yet flashed | `kernel/patches/` |
-| WiFi power and interrupt pins (GPIO 127, 37) | From the ROM; works in qemu-hd2 against stand-ins | `kernel/src/` |
+| WiFi, BCM4329 with the firmware from Windows' own driver | **Works on hardware** with a WPA2 network | `kernel/patches/` |
+| WiFi power and interrupt pins (GPIO 127, 37) | From the ROM; **works on hardware** | `kernel/src/` |
 | Charger (TI TPS65200) and battery (HTC DEX link) | From the ROM and datasheet. **Works on hardware**: the battery reads, and it charges at 500 mA from a PC's port | `kernel/src/drivers/starnet/` |
 | Tilt sensor (behind HTC's MicroP chip) | From the ROM; works in qemu-hd2 against a stand-in | `kernel/src/drivers/starnet/` |
 | Boot diagnostics: screen marks before any console, radio-side timeout, lock screen report | Works in qemu-hd2 | `kernel/shim.S`, `kernel/patches/` |
 | Starnet OS | Works in its QEMU sandbox | `os/`, `sandbox/` |
-| Touch on the Mozart | A Cypress chip; a driver is built and passes against a stand-in in qemu-hd2 (8 Dec), not yet on the phone | `kernel/src/drivers/starnet/cy8c-touch.c` |
-| Audio, SIM and modem on the Mozart | Not started: no drivers yet | [AGENTS.md](AGENTS.md), "Open work" |
+| Touch on the Mozart | A Cypress chip, our own driver. **Works on hardware** | `kernel/src/drivers/starnet/cy8c-touch.c` |
+| Audio on the Mozart | Work in progress: short interface sounds are built; playing audio files does not work | `os/sound.c`, `os/codec.c` |
+| SIM and modem on the Mozart | Not started: no drivers yet | [AGENTS.md](AGENTS.md), "Open work" |
 
 ## Known pitfalls
 
