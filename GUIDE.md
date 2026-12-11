@@ -1,6 +1,6 @@
-# Guide: unlocking the HTC 7 Mozart, then building the kernel and Starnet OS
+# Guide: unlocking the HTC 7 Mozart, then building and installing the kernel and Starnet OS
 
-This guide follows the order of work on one test phone: an Orange UK HTC 7 Mozart (T8698, board PD67100), unlocked in December 2026. Steps 1 to 5 were carried out on that phone and worked. Step 6 runs on a PC. **Step 7, flashing Starnet OS to the phone, has been carried out five times (5 to 8 December 2026) by its first method**: the bootloader took the file each time and Starnet OS started; what worked and what did not is in [AGENTS.md](AGENTS.md), "The first start on the phone" and "The second to fifth starts".
+This guide follows the order of work on one test phone: an Orange UK HTC 7 Mozart (T8698, board PD67100), unlocked in December 2026. Steps 1 to 5 were carried out on that phone and worked. Step 6 runs on a PC. **Step 7, putting Starnet OS on the phone, has been carried out** (5 to 11 December 2026): the bootloader took the file from the SD card each time and Starnet OS started, and since 9 December new kernels go into the phone's flash over USB or WiFi with no card. What worked and what did not is in [AGENTS.md](AGENTS.md), from "The first start on the phone" on.
 
 > **This can brick your phone.** A flash interrupted by power loss, or RSPL or HSPL run on the wrong bootloader, can leave it unusable. Three separate sources warn that RSPL or HSPL on a 4.x or 5.x bootloader bricks the phone. Read each step in full before starting it. Results from one phone are not a guarantee for another.
 
@@ -150,17 +150,20 @@ The build machine also needs the **Windows Hypervisor Platform** (QEMU's `-accel
 ### Starnet OS in its sandbox
 
 ```
-node sandbox/build.mjs                     build Starnet OS (one static ARM program, about 126 KB) and the boot images
+node sandbox/build.mjs                     build Starnet OS (one static ARM program, about 270 KB) and the boot images
 node sandbox/sandbox.mjs --open            run the phone in a browser at http://localhost:8961, with the stand-in server
 node sandbox/sandbox.mjs --wifi --open     the same with emulated WiFi radios and a real access point
-node sandbox/test.mjs                      screens and keys, 45 checks
-node sandbox/wifi-test.mjs                 WiFi, 21 checks
-node sandbox/keys-test.mjs                 button assignments and vibration, 27 checks
-node sandbox/turn-test.mjs                 screen rotation, 22 checks
-node sandbox/sound-test.mjs                sound and the light, 58 checks, about six minutes
+node sandbox/test.mjs                      screens, keys and touch
+node sandbox/wifi-test.mjs                 WiFi
+node sandbox/keys-test.mjs                 button assignments and vibration
+node sandbox/turn-test.mjs                 the screen turned upside down
+node sandbox/land-test.mjs                 the screen on its side, controls on the face-button side
+node sandbox/train-test.mjs                the touch training page
+node sandbox/cable-test.mjs                the cable, over its USB and WiFi stand-ins
+node sandbox/sound-test.mjs                sound and the light, about six minutes
 ```
 
-The sandbox is QEMU's generic ARM board (Cortex-A7), not the Mozart: it tests the OS, not the phone's drivers or performance. In the emulated WiFi, the network "Starnet Test" has the password `starnet123`.
+The eight test files held 226 checks on 11 December 2026, and all passed. The sandbox is QEMU's generic ARM board (Cortex-A7), not the Mozart: it tests the OS, not the phone's drivers or performance, and a pass there was never taken to mean anything worked on the phone. In the emulated WiFi, the network "Starnet Test" has the password `starnet123`.
 
 ![Starnet OS in the sandbox: the home screen before joining WiFi](docs/images/sandbox-2-widget-home.png)
 
@@ -182,9 +185,11 @@ Copy `rtecdc1.bin` to `C:\StarnetOS-tools\kbuild\rom\brcmfmac4329-sdio.bin`, and
 node kernel/kbuild.mjs setup      once: formats the build machine's disk, installs Alpine and the tools
 node kernel/kbuild.mjs kernel     about 7 minutes from clean, 30 s after a small change
 node kernel/kbuild.mjs hd2        builds qemu-hd2 once, then boots the kernel in it two ways
-node kernel/kbuild.mjs moz        boots it with stand-ins for the Mozart's charger, battery and WiFi pins: 29 checks
+node kernel/kbuild.mjs moz        boots it with stand-ins for the Mozart's charger, battery and WiFi pins: 37 checks
+node kernel/kbuild.mjs touch      boots it with a stand-in Cypress touch chip: 39 checks
 node kernel/kbuild.mjs tilt       boots it with a stand-in tilt sensor: 16 checks
-node kernel/kbuild.mjs dark       boot diagnostics, a silent radio side, a built-in WiFi network: 17 checks
+node kernel/kbuild.mjs dark       boot diagnostics, a silent radio side, a built-in WiFi network
+node kernel/kbuild.mjs refuse     a radio side that says no to every clock and pin, as the Mozart's does
 ```
 
 Output goes to `C:\StarnetOS-tools\kbuild\out`: `starnet-mozart.bin` (for the phone), `starnet-hd2.bin` (for the emulator), the device trees, the config, `System.map`, the build log, and screenshots from the emulator. The build machine runs at below-normal priority in 2 GB, so the PC stays usable.
@@ -196,30 +201,39 @@ Screenshots from the `moz` test: Starnet OS in qemu-hd2 with the Mozart charger 
 
 Before building, set your server's address in `kernel/src/arch/arm/boot/dts/qcom/qcom-qsd8250-htc-mozart.dts` (`starnet.station=`), or leave it: Starnet OS runs without a server and shows that it is not connected.
 
-## Step 7: flash Starnet OS to the phone (carried out five times, 5 to 8 December 2026)
+## Step 7: put Starnet OS on the phone (done on a T8698, 5 to 11 December 2026)
 
-> **Done five times, by the first method below.** HSPL took the unsigned file from the card each time and Starnet OS started. Since the kernel sets its own clocks (the second start on), the phone charges, a PC enumerates it over USB and reads it over the cable, and the WiFi chip answers. Joining a WPA2 network failed until 8 December, when its four causes were found; the fixes, and a touch screen driver, are built and pass in the emulator, not yet flashed. See [AGENTS.md](AGENTS.md), "The second to fifth starts".
+> **Flashed from the SD card until 9 December, then never again.** HSPL took the unsigned file from the card each time and Starnet OS started. The last of those files, on 9 December, ended its partition table at the kernel's partition, which lets Linux write that partition. Since then every new kernel has gone into the phone's flash over USB or WiFi, from Linux, and stayed there after a switch off and on (seen with SOS 8.0 over USB, and 9.0, 10.0 and 14.0 after it). So the card is needed once. See [AGENTS.md](AGENTS.md), "New kernels kept in flash, from Linux".
 
 ![MOZAIMG.nbh OK, OS OK, UPDATE SUCCESS](docs/images/phone-6-starnet-os-flashed.webp)
 ![The first start: Starnet OS's lock screen on the Mozart](docs/images/phone-7-starnet-os-first-start.webp)
 
-**WiFi without a touch screen.** Until a touch driver works on the phone (one is built, not yet seen on the glass), a WiFi password cannot be typed on it. A network can be built into the image instead: `node kernel/wifi-block.mjs make` reads the network name and password as two lines of input and writes a 512-byte block to `C:\StarnetOS-tools\kbuild\secret\wifi.blk`, holding the name and the WPA2 key derived from the password (never the password itself). The next `kbuild.mjs kernel` includes it in the image. The phone's WiFi is 2.4 GHz only and joins WPA2 (AES) or open networks: a router in WPA2+WPA3 mixed mode may not let it in, so give it a WPA2-only network (many routers have a compatibility switch for older devices). **That key lets anyone join the network: never share a kernel or NBH built with it.**
+**A WiFi network for the first start.** Touch works on the phone, so a WiFi password can be typed on Starnet OS's keyboard. A network can also be built into the image, so the phone joins it from its first start: `node kernel/wifi-block.mjs make` reads the network name and password as two lines of input and writes a 512-byte block to `C:\StarnetOS-tools\kbuild\secret\wifi.blk`, holding the name and the WPA2 key derived from the password (never the password itself). The next `kbuild.mjs kernel` includes it in the image. The phone's WiFi is 2.4 GHz only and joins WPA2 (AES) or open networks: a router in WPA2+WPA3 mixed mode may not let it in, so give it a WPA2-only network (many routers have a compatibility switch for older devices). **That key lets anyone join the network: never share a kernel or NBH built with it.**
 
-**The flashable file.** `kernel/nbh.mjs pack` takes the stock ROM, keeps its partition table and every partition before the kernel (the boot and update loaders), places `starnet-mozart.bin` where Windows' kernel (NK) was, leaves the Windows file system and user store erased, and packs it as an unsigned NBH containing only the OS section: no radio, no bootloader. HSPL does not check signatures.
+**The flashable file.** `kernel/nbh.mjs pack` takes the stock ROM, keeps every partition before the kernel (the boot and update loaders), places `starnet-mozart.bin` where Windows' kernel (NK) was, and **ends the partition table at NK**: the records for the Windows file system and the user store are left out, so NK is the last partition. It packs this as an unsigned NBH containing only the OS section: no radio, no bootloader. HSPL does not check signatures. (`--stock-table` keeps the ROM's own table, as the first five flashes had; Linux cannot then write NK.)
 
 ```
 node kernel/nbh.mjs pack RUU_signed.nbh starnet-mozart.bin starnet-mozart.nbh
 ```
 
-It reads the new file back and verifies every block. The current image is 19,477,232 bytes and uses 19 of NK's 27 blocks.
+It reads the new file back, verifies every block and says `THE TABLE ENDS AT NK`. NK has 27 blocks of 256 KB; kernel 14's image is 5,003,440 bytes, 20 of them.
 
-**Flashing, first method.** As in step 2: the file named `MOZAIMG.nbh` on the 2 GB card, the reader on the Y cable, VOLUME DOWN + CAMERA + POWER. The hardware path is proven by the downgrade, and **HSPL accepted the unsigned file this way** on 5 December 2026 ("MOZAIMG.nbh - OK", "OS - OK", "UPDATE SUCCESS"). The bootloader checks each section before writing, so a rejected file should leave Windows intact (inferred, not tested). `node kernel/sdcard.mjs put` copies the newest NBH to a card in the PC's reader as `MOZAIMG.nbh` and checks its sha256 there; `stock` puts the stock ROM back and `wipe` clears it. **The file on the card holds whatever keys were built into the image: wipe the card, or put the stock ROM back, after a test.** **Second method**, never tried and never needed: over USB from the PC, with `ROMUpdateUtility.exe` from the stock ROM's folder, or the Mozart Advanced RUU.
+**Flashing from the card, once.** As in step 2: the file named `MOZAIMG.nbh` on the 2 GB card, the reader on the Y cable, VOLUME DOWN + CAMERA + POWER. The hardware path is proven by the downgrade, and **HSPL accepted the unsigned file this way** on 5 December 2026 ("MOZAIMG.nbh - OK", "OS - OK", "UPDATE SUCCESS"). The bootloader checks each section before writing, so a rejected file should leave Windows intact (inferred, not tested). `node kernel/sdcard.mjs put` copies the newest NBH to a card in the PC's reader as `MOZAIMG.nbh` and checks its sha256 there; `stock` puts the stock ROM back and `wipe` clears it. **The file on the card holds whatever keys were built into the image: wipe the card, or put the stock ROM back, after a test.** Flashing from the PC over USB with `ROMUpdateUtility.exe` was never tried and never needed.
 
-**After a flash, plug the phone into the PC** with a cable known to carry data (one the PC has seen another phone through: two that charged it carried no data). `node cable/phone.mjs find` names what is on USB (two COM ports: the kernel's console and the cable), then `node cable/phone.mjs report` reads the phone into a folder. `node cable/phone.mjs ports` says what each of the PC's own USB ports feels, for when nothing shows. A new Starnet OS goes on with `phone.mjs update`, no flash, until the next restart.
+**After a flash, plug the phone into the PC** with a cable known to carry data (one the PC has seen another phone through: two that charged it carried no data). `node cable/phone.mjs find` names what is on USB (two COM ports: the kernel's console and the cable), then `node cable/phone.mjs report` reads the phone into a folder. `node cable/phone.mjs ports` says what each of the PC's own USB ports feels, for when nothing shows. Once the phone has joined a WiFi network, add `--wifi auto` to any `phone.mjs` command to reach it over WiFi instead; the PC must hold the cable key built into the image.
 
-**Restoring Windows.** The file never touches the bootloader, so VOLUME DOWN + POWER always reaches it. Flash the stock ROM again from the card as in step 2. If HSPL rejects a stock file (one old guide reports a hardware ID mismatch), first restore HTC's bootloader with the DFT tool's `1.32 - OSPL`, then flash the stock ROM. HSPL can be installed again afterwards.
+**Every later kernel, over USB or WiFi, no card.**
 
-**If the screen stays dark**, count the white strips across the top: the loader and kernel paint one at each boot stage, before any text appears. What each count means is in [AGENTS.md](AGENTS.md), "If the screen stays dark". If Starnet OS starts, the bottom of its lock screen reports what the charger, battery and radio side returned: photograph it.
+```
+node cable/phone.mjs boot <image>      start the new kernel on the phone, nothing written: it is gone at the next start
+node cable/phone.mjs flash <image>     once it has come up, write the kernel the phone is running into NK
+```
+
+`boot` hands over from the running kernel to the new one (`cable/kload.c`). `flash` pushes `cable/nandio.c` and the image, checks that NK is the last partition, writes and reads back every block, and sums the whole image read back. It refuses an image the phone is not running, unless told `untried`. **Then switch the phone off and on: never restart it.** A warm restart through the bootloader can hang at the loader's two marks; a battery pull ends the hang. `phone.mjs update` runs a new Starnet OS alone, with no flash, until the next start.
+
+**Restoring Windows.** The file never touches the bootloader, so VOLUME DOWN + POWER always reaches it. Flash the stock ROM again from the card as in step 2; that should also put the ROM's own partition table back (not tried). If HSPL rejects a stock file (one old guide reports a hardware ID mismatch), first restore HTC's bootloader with the DFT tool's `1.32 - OSPL`, then flash the stock ROM. HSPL can be installed again afterwards.
+
+**If the screen stays dark**, count the white strips across the top: the loader and kernel paint one at each boot stage, before any text appears. Two strips after a restart is the warm restart hang above: pull the battery. What each count means is in [AGENTS.md](AGENTS.md), "If the screen stays dark". If Starnet OS starts, the bottom of its lock screen reports what the charger, battery and radio side returned: photograph it.
 
 **Never flash a package containing a bootloader over HSPL** (`SPL_signed.nbh`, for example): old guides say it removes HSPL or worse.
 
